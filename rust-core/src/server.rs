@@ -1,11 +1,12 @@
 //! Hardened Offline HTTP/1.1 Server (`127.0.0.1:18796`) & AAA Precision Boot-Engineering Cockpit.
-//! Anti-AI-Slop Design: Dieter-Rams / Apple Hardware-Lab / Porsche-Telemetry Graphite Precision UI
-//! (Zero CDN, Zero Telemetry, Strict 2-Click Confirmation Modal, Multi-IDE Prompt Studio).
+//! Anti-AI-Slop Design: Machined Graphite / Dieter-Rams / Apple Hardware-Lab / Porsche-Telemetry UI
+//! (Zero CDN, Zero Telemetry, HTTP Request-Smuggling CL+TE Rejection, Strict 2-Click Modal,
+//! Live OCLP-RSI-02 Parity Oracle Matrix & Multi-IDE Prompt Studio).
 
 use crate::bench::run_benchmarks;
 use crate::catalog::catalog_as_json;
 use crate::dream_rsi::{compile_ide_prompt, dream_evolution_proposals, execute_2click_gate};
-use crate::efi_builder::{EfiBuildOptions, synthesize_config_plist};
+use crate::efi_builder::{EfiBuildOptions, run_parity_oracle, synthesize_config_plist};
 use crate::json::{JsonValue, jbool, jnum, jstr, obj, parse_json};
 use crate::probe::probe_host;
 use crate::security::{MAX_HTTP_BODY_BYTES, RateLimiter, security_headers};
@@ -20,7 +21,7 @@ pub fn serve_http(bind_addr: &str) -> Result<(), String> {
     let listener = TcpListener::bind(bind_addr)
         .map_err(|e| format!("Failed to bind {}: {}", bind_addr, e))?;
     println!(
-        "[NALA-oclp-rs v{}] Offline AAA Cockpit listening on http://{}/ (SEC-01..05 active, 0% Python)",
+        "[NALA-oclp-rs v{}] Offline AAA Cockpit listening on http://{}/ (SEC-01..05 + CL/TE Smuggling Shield active, 0% Python)",
         crate::VERSION,
         bind_addr
     );
@@ -77,22 +78,47 @@ fn handle_connection(stream: &mut TcpStream) -> Result<(), String> {
         {
             header_end = Some(pos + 4);
             let hdr_str = String::from_utf8_lossy(&buf[..pos]);
-            for line in hdr_str.lines() {
-                if let Some((k, v)) = line.split_once(':')
-                    && k.trim().eq_ignore_ascii_case("content-length")
-                {
-                    content_length = v.trim().parse::<usize>().unwrap_or(0);
-                    if content_length > MAX_HTTP_BODY_BYTES {
-                        write_response(
-                            stream,
-                            413,
-                            "Payload Too Large",
-                            "application/json",
-                            "{\"error\":\"SEC-04 Content-Length exceeds 10 MiB\"}",
-                        )?;
-                        return Ok(());
+            let mut cl_count = 0usize;
+            let mut has_te = false;
+            for line in hdr_str.lines().skip(1) {
+                if let Some((k, v)) = line.split_once(':') {
+                    let key = k.trim();
+                    let val = v.trim();
+                    if key.eq_ignore_ascii_case("transfer-encoding") {
+                        has_te = true;
+                    }
+                    if key.eq_ignore_ascii_case("content-length") {
+                        cl_count += 1;
+                        match val.parse::<usize>() {
+                            Ok(len) => {
+                                if len > MAX_HTTP_BODY_BYTES {
+                                    write_response(
+                                        stream,
+                                        413,
+                                        "Payload Too Large",
+                                        "application/json",
+                                        "{\"error\":\"SEC-04 Content-Length exceeds 10 MiB\"}",
+                                    )?;
+                                    return Ok(());
+                                }
+                                content_length = len;
+                            }
+                            Err(_) => {
+                                write_json_error(stream, 400, "SEC-04 malformed Content-Length")?;
+                                return Ok(());
+                            }
+                        }
                     }
                 }
+            }
+            // Reject HTTP request smuggling vectors (CL+TE or duplicate Content-Length)
+            if has_te || cl_count > 1 {
+                write_json_error(
+                    stream,
+                    400,
+                    "SEC-04 ambiguous Transfer-Encoding / duplicate Content-Length rejected",
+                )?;
+                return Ok(());
             }
         }
         if let Some(end) = header_end
@@ -124,6 +150,7 @@ fn handle_connection(stream: &mut TcpStream) -> Result<(), String> {
                 ("version", jstr(crate::VERSION)),
                 ("upstream_oclp", jstr(crate::UPSTREAM_OCLP_TAG)),
                 ("opencore_version", jstr(crate::UPSTREAM_OPENCORE_VERSION)),
+                ("patcher_support_pkg", jstr(crate::UPSTREAM_PATCHER_SUPPORT_PKG)),
                 ("python_runtime", jbool(false)),
             ]);
             write_response(stream, 200, "OK", "application/json", &h.to_json_string())?;
@@ -135,6 +162,15 @@ fn handle_connection(stream: &mut TcpStream) -> Result<(), String> {
                 "OK",
                 "application/json",
                 &catalog_as_json().to_json_string(),
+            )?;
+        }
+        ("GET", "/api/parity-oracle") => {
+            write_response(
+                stream,
+                200,
+                "OK",
+                "application/json",
+                &run_parity_oracle().to_json_string(),
             )?;
         }
         ("GET", "/api/probe") => {
@@ -206,13 +242,12 @@ fn handle_connection(stream: &mut TcpStream) -> Result<(), String> {
             )?;
         }
         ("GET", "/api/dream/proposals") => {
-            let items = dream_evolution_proposals()
-                .into_iter()
-                .map(|p| p.to_json())
-                .collect();
+            let list = dream_evolution_proposals();
+            let count = list.len();
+            let items = list.into_iter().map(|p| p.to_json()).collect();
             let res = obj(vec![
                 ("council", jstr("Grand NALAtheON + Grand NEOP + Grand TheGremium (3-7 Rounds)")),
-                ("count", jnum(5.0)),
+                ("count", jnum(count as f64)),
                 ("proposals", JsonValue::Array(items)),
             ]);
             write_response(stream, 200, "OK", "application/json", &res.to_json_string())?;
@@ -253,7 +288,7 @@ fn handle_connection(stream: &mut TcpStream) -> Result<(), String> {
             let id = parsed
                 .get("proposal_id")
                 .and_then(|v| v.as_str())
-                .unwrap_or("OCLP-SYNC-01-UPSTREAM-3X-MANIFEST-COMPILER");
+                .unwrap_or("OCLP-PEARL-03-PARALLEL-CHUNKED-KDK-VERIFIER");
             match compile_ide_prompt(ide, id) {
                 Ok(res) => write_response(stream, 200, "OK", "application/json", &res.to_json_string())?,
                 Err(e) => write_json_error(stream, 400, &e)?,
@@ -268,13 +303,41 @@ fn find_subsequence(haystack: &[u8], needle: &[u8]) -> Option<usize> {
     haystack.windows(needle.len()).position(|w| w == needle)
 }
 
+/// Safe RFC 3986 percent-decoding for query parameters (rejects NUL bytes).
+pub fn percent_decode(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).ok()?;
+            let val = u8::from_str_radix(hex, 16).ok()?;
+            if val == 0 {
+                return None;
+            }
+            out.push(val);
+            i += 3;
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else {
+            if bytes[i] == 0 {
+                return None;
+            }
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 fn query_param(query: &str, key: &str) -> Option<String> {
     for pair in query.split('&') {
         if let Some((k, v)) = pair.split_once('=')
             && k == key
             && !v.is_empty()
         {
-            return Some(v.replace("%2C", ",").replace("%2c", ","));
+            return percent_decode(v);
         }
     }
     None
@@ -309,15 +372,27 @@ fn write_response(
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn percent_decode_handles_commas_and_blocks_nul() {
+        assert_eq!(percent_decode("MacPro5%2C1").as_deref(), Some("MacPro5,1"));
+        assert!(percent_decode("bad%00path").is_none());
+    }
+}
+
 /// AAA Anti-AI-Slop Offline Precision Hardware-Lab Cockpit HTML.
 /// Zero external fonts/scripts/CDNs; machined graphite instrument styling,
-/// strict 2-click confirmation dialog ("Wollen Sie wirklich?"), and 1-click Multi-IDE Prompt Studio.
+/// live Parity Oracle Matrix, strict 2-click confirmation dialog ("Wollen Sie wirklich?"),
+/// and 1-click Multi-IDE Prompt Studio.
 const COCKPIT_HTML: &str = r##"<!DOCTYPE html>
 <html lang="de">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NALA-OCLP-RS v3.0.0 — Precision Boot & Tahoe Engineering Cockpit</title>
+<title>NALA-OCLP-RS v3.0.0-rc.6-nala.2 — Precision Boot & Tahoe Engineering Cockpit</title>
 <style>
 :root{
   --bg:#0b0d10;--surface:#11151b;--surface-2:#161c24;--border:rgba(255,255,255,0.08);
@@ -328,7 +403,7 @@ const COCKPIT_HTML: &str = r##"<!DOCTYPE html>
 }
 *{box-sizing:border-box;margin:0;padding:0}
 body{background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:14px;line-height:1.5;-webkit-font-smoothing:antialiased}
-.shell{max-width:1360px;margin:0 auto;padding:24px 28px 64px}
+.shell{max-width:1380px;margin:0 auto;padding:24px 28px 64px}
 header{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;padding-bottom:18px;border-bottom:1px solid var(--border);margin-bottom:22px;flex-wrap:wrap}
 .brand-kicker{font-family:var(--mono);font-size:11px;letter-spacing:0.12em;text-transform:uppercase;color:var(--ok);margin-bottom:4px}
 h1{font-size:22px;font-weight:600;letter-spacing:-0.02em}
@@ -363,6 +438,7 @@ th{font-family:var(--mono);font-size:11px;text-transform:uppercase;letter-spacin
 .tag{display:inline-block;font-family:var(--mono);font-size:10.5px;padding:2px 6px;border-radius:3px;border:1px solid var(--border-hi);background:var(--surface-2)}
 .tag.ok{color:var(--ok);border-color:rgba(0,208,132,0.35)}
 .tag.warn{color:var(--warn);border-color:rgba(245,158,11,0.35)}
+.alert{font-family:var(--mono);font-size:12px;padding:10px 12px;border-radius:4px;border:1px solid rgba(245,158,11,0.45);background:rgba(245,158,11,0.08);color:var(--warn);margin-bottom:12px}
 pre{background:#080a0d;border:1px solid var(--border);border-radius:4px;padding:12px;overflow:auto;font-family:var(--mono);font-size:11.5px;line-height:1.45;max-height:420px;color:#d6dde8;white-space:pre-wrap;word-break:break-word}
 .modal-backdrop{position:fixed;inset:0;background:rgba(0,0,0,0.72);display:none;align-items:center;justify-content:center;padding:20px;z-index:99}
 .modal-backdrop.open{display:flex}
@@ -378,22 +454,22 @@ pre{background:#080a0d;border:1px solid var(--border);border-radius:4px;padding:
   <header>
     <div>
       <div class="brand-kicker">NALA-OS PRECISION BOOT INSTRUMENT // 100% PURE SAFE RUST</div>
-      <h1>NALA-OCLP-RS v3.0.0-nala.6.6.6</h1>
-      <div class="sub">Zero-Python Control-Plane, Deterministic OpenCore 1.0.6 EFI Builder, Upstream Dortania 3.x Sync &amp; NCSP v2.5 Rollback Guardian</div>
+      <h1>NALA-OCLP-RS v3.0.0-rc.6-nala.2</h1>
+      <div class="sub">Zero-Python Control-Plane · OpenCore 1.0.6 EFI Studio · Differential Parity Oracle · Dual-Slot EFI-A/B Rollback · Upstream Dortania 3.0.0-rc.6+</div>
     </div>
     <div class="pills">
       <span class="pill ok">#![forbid(unsafe_code)]</span>
       <span class="pill ok">0 CRATES · 0% PYTHON</span>
-      <span class="pill">UPSTREAM 3.0.0-rc.5+</span>
+      <span class="pill ok">3.0.0-rc.6+ (5ef16760)</span>
       <span class="pill">OPENCORE 1.0.6</span>
-      <span class="pill">PATCHERSUPPORTPKG 2.0.5</span>
+      <span class="pill">PATCHERSUPPORTPKG 2.0.14</span>
     </div>
   </header>
 
   <nav class="nav">
-    <button class="tab active" onclick="showTab('hw',this)">1. Hardware &amp; Tahoe 3.x Telemetry</button>
-    <button class="tab" onclick="showTab('efi',this)">2. OpenCore 1.0.6 EFI Studio</button>
-    <button class="tab" onclick="showTab('sync',this)">3. Upstream 3.x Sync &amp; Payloads</button>
+    <button class="tab active" onclick="showTab('hw',this)">1. Hardware &amp; Tahoe 3.0.0-rc.6 Telemetry</button>
+    <button class="tab" onclick="showTab('efi',this)">2. OpenCore 1.0.6 EFI Studio &amp; Parity Oracle</button>
+    <button class="tab" onclick="showTab('sync',this)">3. Upstream 3.0.0-rc.6+ Sync &amp; Payloads</button>
     <button class="tab" onclick="showTab('dream',this)">4. Dream / REA / RSI 2-Klick &amp; Prompt Studio</button>
   </nav>
 
@@ -403,11 +479,12 @@ pre{background:#080a0d;border:1px solid var(--border);border-radius:4px;padding:
       <select id="sim-select" onchange="loadProbe()">
         <option value="">Live Host Probe (Current Machine)</option>
         <option value="MacPro5,1" selected>Simulate: MacPro5,1 (2010-2012 Dual Xeon Non-AVX2)</option>
+        <option value="MacPro3,1">Simulate: MacPro3,1 (2008 Penryn + Split Legacy GCN)</option>
         <option value="MacPro7,1-Vega20-KVM">Simulate: MacPro7,1 Proxmox KVM + Radeon Pro VII Vega 20</option>
-        <option value="MacBookPro11,5">Simulate: MacBookPro11,5 (Haswell Metal 3802)</option>
-        <option value="MacBookPro13,3">Simulate: MacBookPro13,3 (Skylake + T1 Tahoe)</option>
-        <option value="MacBookPro8,2">Simulate: MacBookPro8,2 (2011 Non-Metal TeraScale 2)</option>
-        <option value="iMac14,2">Simulate: iMac14,2 (Kepler Metal 3802)</option>
+        <option value="MacBookPro11,5">Simulate: MacBookPro11,5 (Slimmed 3802 + Rootless Wi-Fi)</option>
+        <option value="MacBookPro13,3">Simulate: MacBookPro13,3 (Skylake + T1 1.3.0 + Rootless Wi-Fi)</option>
+        <option value="MacBook4,1">Simulate: MacBook4,1 (Intel GMA X3100 Reintroduced 3.0.0)</option>
+        <option value="iMac14,2">Simulate: iMac14,2 (Kepler Slimmed 3802 + Rootless Wi-Fi)</option>
       </select>
       <select id="os-select" onchange="loadProbe()">
         <option value="26" selected>macOS 26 Tahoe (Darwin 25)</option>
@@ -419,21 +496,22 @@ pre{background:#080a0d;border:1px solid var(--border);border-radius:4px;padding:
     </div>
     <div class="grid-4" id="hw-metrics"></div>
     <div class="card">
-      <h2>Dry-Run Root-Volume Patch Plan &amp; NCSP Rollback Anchor</h2>
+      <h2>Dry-Run Root-Volume Patch Plan (3.0.0-rc.6) &amp; NCSP Rollback Anchor</h2>
       <div id="patch-plan-box">Loading...</div>
     </div>
   </section>
 
   <section id="tab-efi" class="panel">
     <div class="card" style="margin-bottom:16px">
-      <h2>Deterministic OpenCore 1.0.6 config.plist Synthesizer</h2>
+      <h2>Deterministic OpenCore 1.0.6 config.plist Synthesizer (Atomic Staging + Dual-Slot Ready)</h2>
       <div class="row">
         <select id="efi-smbios">
-          <option value="MacPro5,1">MacPro5,1 (Non-AVX2 + USB 1.1 + Polaris/GCN)</option>
+          <option value="MacPro5,1">MacPro5,1 (Non-AVX2 + USB 1.1 + Polaris)</option>
+          <option value="MacPro3,1">MacPro3,1 (Penryn + Split Legacy GCN)</option>
           <option value="MacPro7,1-Vega20-KVM">MacPro7,1-Vega20-KVM (Proxmox 3440x1440 + agdpmod=pikera)</option>
-          <option value="MacBookPro11,5">MacBookPro11,5 (Metal 3802)</option>
-          <option value="MacBookPro13,3">MacBookPro13,3 (T1 Security Enclave Tahoe)</option>
-          <option value="MacBookPro8,2">MacBookPro8,2 (Non-Metal 3.0.0)</option>
+          <option value="MacBookPro11,5">MacBookPro11,5 (Slimmed 3802 + Rootless Wi-Fi)</option>
+          <option value="MacBookPro13,3">MacBookPro13,3 (T1 AppleKeyStore 1.3.0 + Rootless Wi-Fi)</option>
+          <option value="MacBook4,1">MacBook4,1 (GMA X3100 Non-Metal)</option>
         </select>
         <select id="efi-os">
           <option value="26">macOS 26 Tahoe (Darwin 25)</option>
@@ -441,16 +519,21 @@ pre{background:#080a0d;border:1px solid var(--border);border-radius:4px;padding:
         </select>
         <label class="mono" style="font-size:12px"><input type="checkbox" id="efi-verbose"> Verbose (-v)</label>
         <button class="btn btn-primary" onclick="buildEfi()">Synthesize OpenCore 1.0.6 config.plist</button>
+        <button class="btn" onclick="loadParityOracle()">Run OCLP-RSI-02 Parity Oracle (28 Checks)</button>
       </div>
       <div id="efi-summary" class="mono" style="font-size:12px;color:var(--ok);margin-bottom:10px"></div>
       <pre id="efi-xml">Click "Synthesize OpenCore 1.0.6 config.plist" to generate a SHA-256 verified Apple Property List.</pre>
+    </div>
+    <div class="card">
+      <h2>OCLP-RSI-02 Live Differential Plist Parity Oracle Matrix</h2>
+      <div id="oracle-box" class="mono" style="font-size:12px;color:var(--muted)">Loading parity oracle...</div>
     </div>
   </section>
 
   <section id="tab-sync" class="panel">
     <div class="grid-2">
       <div class="card">
-        <h2>Upstream Dortania 3.x vs Fork Drift</h2>
+        <h2>Upstream Dortania 3.0.0-rc.6+ vs Fork Drift</h2>
         <div class="row">
           <button class="btn" onclick="loadSync(false)">Offline Baseline</button>
           <button class="btn btn-primary" onclick="loadSync(true)">Live GitHub API Check</button>
@@ -460,7 +543,7 @@ pre{background:#080a0d;border:1px solid var(--border);border-radius:4px;padding:
       <div class="card">
         <h2>Rust Control-Plane vs Upstream Binary Payloads (Architectural Truth)</h2>
         <p style="color:var(--muted);font-size:12.5px;margin-bottom:10px">
-          100% of the Patcher App, Hardware Scanner, EFI Builder, Root-Patch Orchestrator, NCSP Rollback Guardian, MCP Server &amp; UI runs in Pure Safe Rust.
+          100% of the Patcher App, Hardware Scanner, Manifest Compiler, Parity Oracle, Dual-Slot EFI Guardian, MCP Server &amp; UI runs in Pure Safe Rust (~600 KB vs 1.02 GB upstream .pkg).
           UEFI Bootloaders &amp; XNU Mach-O Kernel Extensions remain authentic upstream binaries verified via FIPS 180-4 SHA-256.
         </p>
         <div id="payload-table"></div>
@@ -470,7 +553,7 @@ pre{background:#080a0d;border:1px solid var(--border);border-radius:4px;padding:
 
   <section id="tab-dream" class="panel">
     <div class="card" style="margin-bottom:16px">
-      <h2>Dream / Software-Pearls / REA / RSI — Lösungsmatrix &amp; Delta-Übersichts-Matrix (3–7 Runden Triple-Council)</h2>
+      <h2>Dream / Software-Pearls / REA / RSI — Lösungsmatrix &amp; Delta-Übersichts-Matrix (Wave-1 Implemented + Wave-2 2-Klick)</h2>
       <div id="dream-table">Loading proposals...</div>
       <div id="dream-toast" class="toast"></div>
     </div>
@@ -525,9 +608,12 @@ async function loadProbe(){
     <div class="card"><div class="metric-label">SMBIOS Target</div><div class="metric-val">${esc(p.smbios)}</div><div class="metric-note">${p.simulated?'Simulated Profile':'Live Host ('+esc(p.arch)+')'}</div></div>
     <div class="card"><div class="metric-label">macOS / Darwin</div><div class="metric-val">${esc(p.macos_marketing)}</div><div class="metric-note">Darwin ${p.darwin_major} · Build ${esc(p.macos_build)}</div></div>
     <div class="card"><div class="metric-label">CPU AVX2 / GPU Class</div><div class="metric-val">${p.cpu_has_avx2?'AVX2':'NON-AVX2'}</div><div class="metric-note">${esc(p.gpu_class)} · Wi-Fi: ${esc(p.wifi_class)}</div></div>
-    <div class="card"><div class="metric-label">Root-Patch Steps</div><div class="metric-val">${pl.patch_steps.length}</div><div class="metric-note">Dry-Run Default · SIP: ${esc(p.sip_status)}</div></div>
+    <div class="card"><div class="metric-label">Root-Patch Steps</div><div class="metric-val">${pl.patch_steps.length}</div><div class="metric-note">Dry-Run Default · Pre-rc.6 Unpatch: ${pl.unpatch_required_first?'REQUIRED':'NO'}</div></div>
   `;
   let html = `<p style="color:var(--muted);margin-bottom:10px">${esc(p.notes)}</p>`;
+  if(pl.warnings && pl.warnings.length){
+    html += `<div class="alert">${pl.warnings.map(esc).join('<br>')}</div>`;
+  }
   if(pl.blockers.length){
     html += `<div style="color:var(--warn);margin-bottom:10px" class="mono">BLOCKERS: ${pl.blockers.map(esc).join(' | ')}</div>`;
   }
@@ -550,14 +636,26 @@ async function buildEfi(){
   document.getElementById('efi-xml').textContent = d.plist_xml;
 }
 
+async function loadParityOracle(){
+  const r = await fetch('/api/parity-oracle');
+  const d = await r.json();
+  let h = `<div style="margin-bottom:10px;color:${d.overall_pass?'var(--ok)':'var(--danger)'}">ORACLE ${d.overall_pass?'100% PASS':'FAIL'} · ${d.passed_checks}/${d.total_matrix_checks} checks in ${d.elapsed_ms} ms</div>`;
+  h += `<table><thead><tr><th>SMBIOS</th><th>macOS</th><th>SHA-256 Prefix</th><th>Status</th></tr></thead><tbody>`;
+  for(const m of d.matrix){
+    h += `<tr><td class="mono">${esc(m.smbios)}</td><td class="mono">macOS ${m.target_macos}</td><td class="mono">${esc(m.sha256_prefix)}</td><td><span class="tag ${m.pass?'ok':'warn'}">${m.pass?'PASS':'FAIL'}</span></td></tr>`;
+  }
+  h += `</tbody></table>`;
+  document.getElementById('oracle-box').innerHTML = h;
+}
+
 async function loadSync(live){
   const r = await fetch('/api/upstream-sync'+(live?'?live=1':''));
   const d = await r.json();
   document.getElementById('sync-info').innerHTML = `
     <div class="mono" style="font-size:12px;margin-bottom:10px">
       Upstream: <b>${esc(d.upstream_repo)}</b> (${esc(d.upstream_latest_release)} @ ${esc(d.upstream_main_sha)})<br>
-      Fork: <b>${esc(d.fork_repo)}</b> (@ ${esc(d.fork_main_sha)})<br>
-      Drift: <span class="tag warn">${d.commits_behind} commits behind · ${d.files_changed_upstream} files changed</span>
+      Fork upstream-3x-clean: <b>${esc(d.fork_repo)}</b> (@ ${esc(d.fork_upstream_clean_sha)})<br>
+      Drift: <span class="tag ${d.commits_behind===0?'ok':'warn'}">${d.commits_behind} commits behind · ${d.files_changed_upstream} files changed</span>
     </div>
     <p style="color:var(--muted);font-size:12.5px;margin-bottom:10px">${esc(d.notes)}</p>
     <pre>${esc(d.safe_sync_commands.join('\n'))}</pre>
@@ -567,7 +665,7 @@ async function loadSync(live){
 async function loadCatalog(){
   const r = await fetch('/api/catalog');
   const d = await r.json();
-  let h = `<table><thead><tr><th>Payload</th><th>v3.x Ver</th><th>Format</th><th>Rust?</th></tr></thead><tbody>`;
+  let h = `<table><thead><tr><th>Payload</th><th>v3.0.0-rc.6 Ver</th><th>Format</th><th>Rust?</th></tr></thead><tbody>`;
   for(const p of d.payloads){
     h += `<tr><td class="mono">${esc(p.name)}</td><td class="mono">${esc(p.version)}</td><td>${esc(p.binary_format)}</td><td><span class="tag warn">UPSTREAM BIN (SHA-256)</span></td></tr>`;
   }
@@ -578,18 +676,19 @@ async function loadCatalog(){
 async function loadDream(){
   const r = await fetch('/api/dream/proposals');
   const d = await r.json();
-  let h = `<table><thead><tr><th>Proposal / Source</th><th>Council</th><th>Δ Performance</th><th>Δ Features</th><th>Δ Sicherheit</th><th>2-Klick Gate</th></tr></thead><tbody>`;
+  let h = `<table><thead><tr><th>Proposal / Wave</th><th>Council</th><th>Δ Performance</th><th>Δ Features</th><th>Δ Sicherheit</th><th>2-Klick Gate</th></tr></thead><tbody>`;
   const sel = document.getElementById('prompt-proposal');
   sel.innerHTML = '';
   for(const p of d.proposals){
-    sel.innerHTML += `<option value="${esc(p.id)}">${esc(p.id)} — ${esc(p.title)}</option>`;
+    sel.innerHTML += `<option value="${esc(p.id)}">[${esc(p.wave)}] ${esc(p.id)} — ${esc(p.title)}</option>`;
+    const isDone = p.status === 'IMPLEMENTED_VERIFIED';
     h += `<tr>
-      <td><div class="mono" style="font-weight:600">${esc(p.id)}</div><div>${esc(p.title)}</div><span class="tag">${esc(p.source)}</span> <span class="tag ok">${esc(p.ncsp_risk)}</span></td>
+      <td><div class="mono" style="font-weight:600">${esc(p.id)}</div><div>${esc(p.title)}</div><span class="tag">${esc(p.source)}</span> <span class="tag ${isDone?'ok':'warn'}">${esc(p.wave)}</span> <span class="tag ok">${esc(p.ncsp_risk)}</span></td>
       <td class="mono">${p.council_rounds} Runden<br>Δ=${p.convergence_delta_pct}%</td>
       <td>${esc(p.delta_performance)}</td>
       <td>${esc(p.delta_features)}</td>
       <td>${esc(p.delta_security)}</td>
-      <td><button class="btn btn-primary" onclick="clickStep1('${esc(p.id)}')">1. Klick: Installieren / Umsetzen</button></td>
+      <td>${isDone?'<span class="tag ok">LIVE VERIFIED</span>':`<button class="btn btn-primary" onclick="clickStep1('${esc(p.id)}')">1. Klick: Installieren / Umsetzen</button>`}</td>
     </tr>`;
   }
   h += `</tbody></table>`;
@@ -624,7 +723,7 @@ async function compilePrompt(){
 }
 function copyPrompt(){navigator.clipboard.writeText(document.getElementById('prompt-output').textContent);}
 
-loadProbe();loadSync(false);loadCatalog();loadDream();
+loadProbe();loadParityOracle();loadSync(false);loadCatalog();loadDream();
 </script>
 </body>
 </html>

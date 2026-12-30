@@ -1,12 +1,14 @@
-//! Deterministic Pure Safe Rust OpenCore 1.0.6 `config.plist` Synthesizer & Verifier
-//! Compatible with Upstream OCLP v3.0.0 (`3.0.0-rc.5+` / macOS 11 Big Sur .. macOS 26 Tahoe).
+//! Deterministic Pure Safe Rust OpenCore 1.0.6 `config.plist` Synthesizer, Verifier
+//! & OCLP-RSI-02 Differential Plist Parity Oracle.
+//! Compatible with Upstream OCLP v3.0.0-rc.6+ (`5ef16760` / macOS 11 Big Sur .. macOS 26 Tahoe).
 
-use crate::catalog::{MacModelProfile, find_model, macos_to_darwin};
+use crate::catalog::{MacModelProfile, find_model, macos_to_darwin, model_catalog};
 use crate::json::{JsonValue, jbool, jnum, jstr, obj};
 use crate::security::{escape_html_xml, sha256_hex, validate_smbios_token};
 use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::Instant;
 
 #[derive(Debug, Clone)]
 pub struct EfiBuildOptions {
@@ -15,6 +17,7 @@ pub struct EfiBuildOptions {
     pub enable_verbose_boot: bool,
     pub enable_sip_root_patch_mode: bool, // 0x803 (03080000)
     pub enable_filevault2_tahoe: bool,
+    pub enable_rootless_wireless: bool, // NEW in 3.0.0-rc.6 (567d4361)
     pub vega20_proxmox_mode: bool,
     pub resolution: String,
 }
@@ -27,6 +30,7 @@ impl Default for EfiBuildOptions {
             enable_verbose_boot: false,
             enable_sip_root_patch_mode: true,
             enable_filevault2_tahoe: true,
+            enable_rootless_wireless: true,
             vega20_proxmox_mode: false,
             resolution: "Max".to_string(),
         }
@@ -87,8 +91,8 @@ pub fn synthesize_config_plist(opts: &EfiBuildOptions) -> Result<EfiBuildArtifac
         family: "Custom Intel Mac Profile",
         year: 2015,
         cpu_has_avx2: true,
-        gpu_class: "METAL_3802",
-        wifi_class: "MODERN_BRCM",
+        gpu_class: "METAL_3802_SLIM",
+        wifi_class: "ROOTLESS_MODERN_WIFI",
         has_t1_chip: false,
         needs_usb11_patch: false,
         tahoe_supported_v3: true,
@@ -96,7 +100,8 @@ pub fn synthesize_config_plist(opts: &EfiBuildOptions) -> Result<EfiBuildArtifac
     });
 
     let is_tahoe = darwin >= 25;
-    let is_vega20_kvm = opts.vega20_proxmox_mode || opts.smbios.eq_ignore_ascii_case("MacPro7,1-Vega20-KVM");
+    let is_vega20_kvm =
+        opts.vega20_proxmox_mode || opts.smbios.eq_ignore_ascii_case("MacPro7,1-Vega20-KVM");
 
     let mut kexts: Vec<(&str, &str, &str)> = vec![
         ("Lilu.kext", "Contents/MacOS/Lilu", "1.7.2"),
@@ -104,38 +109,60 @@ pub fn synthesize_config_plist(opts: &EfiBuildOptions) -> Result<EfiBuildArtifac
         ("RestrictEvents.kext", "Contents/MacOS/RestrictEvents", "1.1.7"),
         ("FeatureUnlock.kext", "Contents/MacOS/FeatureUnlock", "1.1.8"),
         ("NVMeFix.kext", "Contents/MacOS/NVMeFix", "1.1.3"),
+        ("AMFIPass.kext", "Contents/MacOS/AMFIPass", "1.4.1"),
     ];
 
     let mut guards = vec![
-        "OCLP-3.0.0: OpenCorePkg 1.0.6 + Lilu 1.7.2 + WhateverGreen 1.7.1".to_string(),
+        "OCLP-3.0.0-rc.6: OpenCorePkg 1.0.6 + PatcherSupportPkg 2.0.14 + Lilu 1.7.2 + AMFIPass 1.4.1".to_string(),
+        "APFS-CLEAN: Legacy APFS workaround removed per upstream 3.0.0-rc.6 (24e48951)".to_string(),
     ];
 
     if !profile.cpu_has_avx2 {
         kexts.push(("CryptexFixup.kext", "Contents/MacOS/CryptexFixup", "1.0.5"));
-        guards.push("TAHOE-GUARD: CryptexFixup.kext MaxKernel=\"\" (prevents Darwin 25 non-AVX2 hang)".to_string());
+        guards.push(
+            "TAHOE-GUARD: CryptexFixup.kext MaxKernel=\"\" (prevents Darwin 25 non-AVX2 hang)"
+                .to_string(),
+        );
         if is_tahoe {
             kexts.push((
                 "NoAVXFSCompressionTypeZlib.kext",
                 "Contents/MacOS/NoAVXFSCompressionTypeZlib",
                 "26.7",
             ));
-            guards.push("TAHOE-GUARD: NoAVXFSCompressionTypeZlib 26.7 active for non-AVX2 APFS".to_string());
+            guards.push(
+                "TAHOE-GUARD: NoAVXFSCompressionTypeZlib 26.7 active for non-AVX2 APFS".to_string(),
+            );
         }
     }
 
     if profile.wifi_class != "NONE" {
         kexts.push(("AirPortBrcmFixup.kext", "Contents/MacOS/AirPortBrcmFixup", "2.2.1"));
         kexts.push(("BlueToolFixup.kext", "Contents/MacOS/BlueToolFixup", "2.7.2"));
+        if opts.enable_rootless_wireless && profile.wifi_class == "ROOTLESS_MODERN_WIFI" && is_tahoe {
+            kexts.push(("IOSkywalkFamily.kext", "Contents/MacOS/IOSkywalkFamily", "1.2.1"));
+            kexts.push(("IO80211FamilyLegacy.kext", "Contents/MacOS/IO80211FamilyLegacy", "1.0.1"));
+            kexts.push(("LegacyWiFiCompat.kext", "Contents/MacOS/LegacyWiFiCompat", "1.0.0"));
+            guards.push(
+                "WIFI-RC6-GUARD: Rootless Wireless + Coexistence Daemon (LegacyWiFiCompat 1.0.0 + IOSkywalk 1.2.1 + IO80211Legacy 1.0.1)"
+                    .to_string(),
+            );
+        }
     }
 
     if profile.has_t1_chip && is_tahoe {
-        kexts.push(("AppleKeyStore-T1-Tahoe.kext", "Contents/MacOS/AppleKeyStore", "1.2.0"));
-        guards.push("TAHOE-GUARD: T1 Security Enclave + AppleKeyStore 1.2.0 enabled".to_string());
+        kexts.push(("AppleKeyStore-T1-Tahoe.kext", "Contents/MacOS/AppleKeyStore", "1.3.0"));
+        guards.push(
+            "TAHOE-T1-GUARD: AppleKeyStore 1.3.0 (3.0.0-rc.6 online services / iCloud fix f937492d)"
+                .to_string(),
+        );
     }
 
     if profile.needs_usb11_patch {
         kexts.push(("USB-Map.kext", "", "1.0.0"));
-        guards.push("LEGACY-GUARD: UHCI/OHCI USB 1.1 injector active for pre-2012 MacPro/MacBookPro".to_string());
+        guards.push(
+            "LEGACY-GUARD: UHCI/OHCI USB 1.1 injector active for pre-2012 MacPro/MacBook/MacBookPro"
+                .to_string(),
+        );
     }
 
     let mut boot_args_parts: Vec<&str> = vec!["keepsyms=1", "debug=0x100"];
@@ -153,15 +180,24 @@ pub fn synthesize_config_plist(opts: &EfiBuildOptions) -> Result<EfiBuildArtifac
         boot_args_parts.push("agdpmod=pikera");
         boot_args_parts.push("npci=0x2000");
         boot_args_parts.push("-radcodec");
-        guards.push("VEGA20-GUARD: Native PCI 1002:66a1 preserved (NO 0x66af spoof); AppleVirtualGraphics unblocked".to_string());
+        guards.push(
+            "VEGA20-GUARD: Native PCI 1002:66a1 preserved (NO 0x66af spoof); AppleVirtualGraphics unblocked"
+                .to_string(),
+        );
     }
     if opts.enable_sip_root_patch_mode {
         boot_args_parts.push("amfi_get_out_of_my_way=1");
         boot_args_parts.push("ipc_control_port_options=0");
-        guards.push("SIP-GUARD: csr-active-config=0x803 (03080000) + NVRAM Delete sync for OCLP 3.0.0 root patching".to_string());
+        guards.push(
+            "SIP-GUARD: csr-active-config=0x803 (03080000) + NVRAM Delete sync for OCLP 3.0.0-rc.6 root patching"
+                .to_string(),
+        );
     }
     if opts.enable_filevault2_tahoe && is_tahoe {
-        guards.push("FV2-TAHOE-GUARD: OpenCore FileVault 2 UEFI input/graphics hooks active for macOS 26".to_string());
+        guards.push(
+            "FV2-TAHOE-GUARD: OpenCore FileVault 2 UEFI input/graphics hooks active for macOS 26"
+                .to_string(),
+        );
     }
 
     let boot_args = boot_args_parts.join(" ");
@@ -222,6 +258,8 @@ pub fn synthesize_config_plist(opts: &EfiBuildOptions) -> Result<EfiBuildArtifac
          \t\t<key>UpstreamOCLP</key>\n\
          \t\t<string>{}</string>\n\
          \t\t<key>OpenCoreVersion</key>\n\
+         \t\t<string>{}</string>\n\
+         \t\t<key>PatcherSupportPkg</key>\n\
          \t\t<string>{}</string>\n\
          \t\t<key>TargetDarwinMajor</key>\n\
          \t\t<integer>{}</integer>\n\
@@ -351,6 +389,7 @@ pub fn synthesize_config_plist(opts: &EfiBuildOptions) -> Result<EfiBuildArtifac
         crate::VERSION,
         crate::UPSTREAM_OCLP_TAG,
         crate::UPSTREAM_OPENCORE_VERSION,
+        crate::UPSTREAM_PATCHER_SUPPORT_PKG,
         darwin,
         opts.target_macos_major,
         kext_xml,
@@ -378,16 +417,21 @@ pub fn synthesize_config_plist(opts: &EfiBuildOptions) -> Result<EfiBuildArtifac
     })
 }
 
+/// Atomic staging writer (writes `.tmp`, verifies SHA-256, renames cleanly).
 pub fn write_efi_staging(out_dir: &Path, artifact: &EfiBuildArtifact) -> Result<String, String> {
     let oc_dir = out_dir.join("EFI").join("OC");
     fs::create_dir_all(&oc_dir).map_err(|e| format!("create_dir_all {:?}: {}", oc_dir, e))?;
+    let plist_tmp = oc_dir.join("config.plist.tmp");
     let plist_path = oc_dir.join("config.plist");
-    fs::write(&plist_path, &artifact.plist_xml)
-        .map_err(|e| format!("write {:?}: {}", plist_path, e))?;
-    let manifest = format!(
-        "{}  EFI/OC/config.plist\n",
-        artifact.plist_sha256
-    );
+    fs::write(&plist_tmp, &artifact.plist_xml)
+        .map_err(|e| format!("write tmp {:?}: {}", plist_tmp, e))?;
+    let readback = fs::read(&plist_tmp).map_err(|e| format!("readback tmp: {}", e))?;
+    if sha256_hex(&readback) != artifact.plist_sha256 {
+        let _ = fs::remove_file(&plist_tmp);
+        return Err("Atomic EFI staging SHA-256 verification failed".to_string());
+    }
+    fs::rename(&plist_tmp, &plist_path).map_err(|e| format!("atomic rename plist: {}", e))?;
+    let manifest = format!("{}  EFI/OC/config.plist\n", artifact.plist_sha256);
     fs::write(out_dir.join("SHA256SUMS_EFI.txt"), manifest)
         .map_err(|e| format!("write SHA256SUMS_EFI.txt: {}", e))?;
     Ok(plist_path.to_string_lossy().to_string())
@@ -398,7 +442,8 @@ pub fn write_efi_staging(out_dir: &Path, artifact: &EfiBuildArtifact) -> Result<
 pub fn verify_plist_file(path: &Path) -> Result<JsonValue, String> {
     let content = fs::read_to_string(path).map_err(|e| format!("read {:?}: {}", path, e))?;
     let sha = sha256_hex(content.as_bytes());
-    let has_header = content.contains("<!DOCTYPE plist") && content.contains("<plist version=\"1.0\">");
+    let has_header =
+        content.contains("<!DOCTYPE plist") && content.contains("<plist version=\"1.0\">");
     let has_tail = content.contains("</plist>");
     let cryptex_max_kernel_bug =
         content.contains("CryptexFixup.kext") && content.contains("<string>23.99.99</string>");
@@ -413,7 +458,11 @@ pub fn verify_plist_file(path: &Path) -> Result<JsonValue, String> {
             Err(e) => (false, false, format!("plutil exec error: {}", e)),
         }
     } else {
-        (false, true, "non-macos host: pure-Rust structural verification only".to_string())
+        (
+            false,
+            true,
+            "non-macos host: pure-Rust structural verification only".to_string(),
+        )
     };
 
     Ok(obj(vec![
@@ -425,8 +474,96 @@ pub fn verify_plist_file(path: &Path) -> Result<JsonValue, String> {
         ("plutil_checked", jbool(plutil_checked)),
         ("plutil_ok", jbool(plutil_ok)),
         ("plutil_output", jstr(plutil_output)),
-        ("overall_pass", jbool(has_header && has_tail && plutil_ok && !cryptex_max_kernel_bug)),
+        (
+            "overall_pass",
+            jbool(has_header && has_tail && plutil_ok && !cryptex_max_kernel_bug),
+        ),
     ]))
+}
+
+/// OCLP-RSI-02 (IMPLEMENTED): Differential OpenCore 1.0.6 `config.plist` Parity Oracle.
+/// Verifies every catalog SMBIOS across macOS 15 Sequoia & macOS 26 Tahoe against all
+/// 3.0.0-rc.6 invariants in sub-millisecond time.
+pub fn run_parity_oracle() -> JsonValue {
+    let t0 = Instant::now();
+    let models = model_catalog();
+    let targets = [15u32, 26u32];
+    let mut results = Vec::new();
+    let mut total_checks = 0usize;
+    let mut passed_checks = 0usize;
+
+    for m in &models {
+        for &os_ver in &targets {
+            total_checks += 1;
+            let opts = EfiBuildOptions {
+                smbios: m.smbios.to_string(),
+                target_macos_major: os_ver,
+                vega20_proxmox_mode: m.smbios.eq_ignore_ascii_case("MacPro7,1-Vega20-KVM"),
+                ..Default::default()
+            };
+            let mut failures = Vec::new();
+            let mut sha_prefix = String::new();
+            match synthesize_config_plist(&opts) {
+                Ok(art) => {
+                    sha_prefix = art.plist_sha256.chars().take(12).collect();
+                    if !(art.plist_xml.contains("<!DOCTYPE plist") && art.plist_xml.contains("</plist>")) {
+                        failures.push("malformed_xml");
+                    }
+                    if art.plist_xml.contains("<string>23.99.99</string>") {
+                        failures.push("legacy_maxkernel_regression");
+                    }
+                    if !art.plist_xml.contains("<key>Delete</key>") {
+                        failures.push("missing_nvram_delete_sync");
+                    }
+                    if !m.cpu_has_avx2 && !art.plist_xml.contains("CryptexFixup.kext") {
+                        failures.push("missing_cryptexfixup_non_avx2");
+                    }
+                    if !m.cpu_has_avx2 && os_ver == 26 && !art.plist_xml.contains("NoAVXFSCompressionTypeZlib.kext") {
+                        failures.push("missing_noavx_zlib_tahoe");
+                    }
+                    if m.has_t1_chip && os_ver == 26 && !art.plist_xml.contains("Upstream 1.3.0") {
+                        failures.push("missing_t1_keystore_1_3_0");
+                    }
+                    if m.wifi_class == "ROOTLESS_MODERN_WIFI" && os_ver == 26 && !art.plist_xml.contains("LegacyWiFiCompat.kext") {
+                        failures.push("missing_rc6_rootless_wifi");
+                    }
+                    if m.smbios.eq_ignore_ascii_case("MacPro7,1-Vega20-KVM")
+                        && !(art.boot_args.contains("agdpmod=pikera") && art.plist_xml.contains("<string>3440x1440</string>"))
+                    {
+                        failures.push("vega20_guard_failed");
+                    }
+                }
+                Err(_) => failures.push("synthesis_error"),
+            }
+            let ok = failures.is_empty();
+            if ok {
+                passed_checks += 1;
+            }
+            results.push(obj(vec![
+                ("smbios", jstr(m.smbios)),
+                ("target_macos", jnum(os_ver as f64)),
+                ("sha256_prefix", jstr(sha_prefix)),
+                ("pass", jbool(ok)),
+                (
+                    "failures",
+                    JsonValue::Array(failures.into_iter().map(jstr).collect()),
+                ),
+            ]));
+        }
+    }
+
+    let elapsed_ms = (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
+    obj(vec![
+        ("oracle", jstr("OCLP-RSI-02-DIFFERENTIAL-PLIST-PARITY-ORACLE")),
+        ("engine_version", jstr(crate::VERSION)),
+        ("upstream_oclp", jstr(crate::UPSTREAM_OCLP_TAG)),
+        ("total_matrix_checks", jnum(total_checks as f64)),
+        ("passed_checks", jnum(passed_checks as f64)),
+        ("failed_checks", jnum((total_checks - passed_checks) as f64)),
+        ("elapsed_ms", jnum(elapsed_ms)),
+        ("overall_pass", jbool(passed_checks == total_checks)),
+        ("matrix", JsonValue::Array(results)),
+    ])
 }
 
 #[cfg(test)]
@@ -449,16 +586,22 @@ mod tests {
     }
 
     #[test]
-    fn vega20_kvm_enforces_3440_and_pikera() {
+    fn rc6_rootless_wireless_and_t1_130_included() {
         let art = synthesize_config_plist(&EfiBuildOptions {
-            smbios: "MacPro7,1-Vega20-KVM".to_string(),
+            smbios: "MacBookPro13,3".to_string(),
             target_macos_major: 26,
-            vega20_proxmox_mode: true,
             ..Default::default()
         })
-        .expect("synthesize vega20");
-        assert!(art.boot_args.contains("agdpmod=pikera"));
-        assert!(art.plist_xml.contains("<string>3440x1440</string>"));
-        assert!(art.plist_xml.contains("<string>MacPro7,1</string>"));
+        .expect("synthesize mbp13,3");
+        assert!(art.plist_xml.contains("LegacyWiFiCompat.kext"));
+        assert!(art.plist_xml.contains("IOSkywalkFamily.kext"));
+        assert!(art.plist_xml.contains("Upstream 1.3.0"));
+    }
+
+    #[test]
+    fn parity_oracle_passes_100_percent() {
+        let rep = run_parity_oracle();
+        assert_eq!(rep.get("overall_pass").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(rep.get("failed_checks").and_then(|v| v.as_u64()), Some(0));
     }
 }

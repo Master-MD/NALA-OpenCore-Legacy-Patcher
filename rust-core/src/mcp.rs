@@ -1,11 +1,12 @@
-//! 12-Tool Stdio JSON-RPC 2.0 MCP Server (`nala-oclp-rs mcp`)
-//! Enables NALA, Antigravity, Codex, ZCode, and OpenCode to drive OCLP v3.x natively.
+//! 14-Tool Stdio JSON-RPC 2.0 MCP Server (`nala-oclp-rs mcp`)
+//! Enables NALA, Antigravity, Codex, ZCode, and OpenCode to drive OCLP v3.0.0-rc.6+ natively.
 
 use crate::bench::run_benchmarks;
 use crate::catalog::catalog_as_json;
 use crate::dream_rsi::{compile_ide_prompt, dream_evolution_proposals, execute_2click_gate};
-use crate::efi_builder::{EfiBuildOptions, synthesize_config_plist, verify_plist_file};
+use crate::efi_builder::{EfiBuildOptions, run_parity_oracle, synthesize_config_plist, verify_plist_file};
 use crate::json::{JsonValue, jbool, jnum, jstr, obj, parse_json};
+use crate::manifest::compile_upstream_manifest;
 use crate::probe::probe_host;
 use crate::security::{audit_directory_pii, validate_safe_rel_path};
 use crate::sys_patch::{build_root_patch_plan, create_ncsp_snapshot};
@@ -15,16 +16,18 @@ use std::path::PathBuf;
 
 pub fn tool_definitions() -> JsonValue {
     let tools = vec![
-        tool_spec("oclp_status", "Return NALA-oclp-rs version, upstream 3.x sync baseline, and Zero-Python/Zero-Crate security posture."),
+        tool_spec("oclp_status", "Return NALA-oclp-rs version, upstream 3.0.0-rc.6+ sync baseline, and Zero-Python/Zero-Crate security posture."),
         tool_spec("oclp_probe_hardware", "Probe live macOS/Linux host or simulate a legacy Mac SMBIOS (e.g. MacPro5,1, MacPro7,1-Vega20-KVM) for target macOS 11..26 Tahoe."),
-        tool_spec("oclp_catalog_v3", "Return the full OCLP 3.0.0 (dortania/main) binary payload table (OpenCore 1.0.6, PatcherSupportPkg 2.0.5, Acidanthera Kexts) and supported Mac SMBIOS models."),
-        tool_spec("oclp_plan_root_patch", "Generate a Dry-Run Root-Volume Patch Plan (Metal 31001/3802, Non-Metal, Tahoe Wireless, T1, USB 1.1, APFS Seal) + NCSP rollback command."),
+        tool_spec("oclp_catalog_v3", "Return the full OCLP 3.0.0-rc.6+ binary payload table (OpenCore 1.0.6, PatcherSupportPkg 2.0.14, LegacyWiFiCompat 1.0.0, Acidanthera Kexts) and supported Mac SMBIOS models."),
+        tool_spec("oclp_plan_root_patch", "Generate a Dry-Run Root-Volume Patch Plan (Slimmed 3802, Split Legacy GCN, Rootless Wireless, T1 1.3.0, USB 1.1, APFS Seal) + pre-rc.6 unpatch guard + NCSP rollback command."),
         tool_spec("oclp_build_efi", "Synthesize a deterministic OpenCore 1.0.6 config.plist XML + SHA-256 for any legacy Mac SMBIOS and macOS target (11..26 Tahoe)."),
         tool_spec("oclp_verify_plist", "Verify an OpenCore config.plist via structural XML + Tahoe CryptexFixup MaxKernel bug check + native plutil -lint."),
+        tool_spec("oclp_parity_oracle", "Run the OCLP-RSI-02 Differential Plist Parity Oracle across all 14 catalog SMBIOS targets x Sequoia/Tahoe (28 checks) in < 2 ms."),
+        tool_spec("oclp_compile_manifest", "Run the OCLP-SYNC-01 Clean-Room Manifest Compiler on a local Dortania 3.x checkout (zero Python execution) and emit SHA-256 + HMAC-SHA256 signed JSON."),
         tool_spec("oclp_sync_upstream_check", "Check drift between Master-MD/NALA-OpenCore-Legacy-Patcher and official dortania/OpenCore-Legacy-Patcher 3.x main/releases."),
         tool_spec("oclp_ncsp_snapshot", "Create an atomic NCSP v2.5 snapshot with NCSP_INVENTORY.json, SHA256SUMS.txt, and rollback.sh."),
         tool_spec("oclp_audit_pii", "Run the sHeriFF Zero-PII & secret static audit on a target directory."),
-        tool_spec("oclp_dream_proposals", "List all 3-7 Round Triple-Council Dream / Software-Pearls / REA / RSI proposals with Solution & Delta Matrix."),
+        tool_spec("oclp_dream_proposals", "List all Wave-1 Implemented & Wave-2 3-7 Round Triple-Council Dream / Software-Pearls / REA / RSI proposals with Solution & Delta Matrix."),
         tool_spec("oclp_dream_apply_2click", "Execute the strict 2-Click approval gate (Step 1 prompts 'Wollen Sie wirklich?', Step 2 creates NCSP snapshot + rollback.sh)."),
         tool_spec("oclp_compile_ide_prompt", "Compile a ready-to-paste prompt for Codex, Antigravity, ZCode, or OpenCode ending verbatim with the mandatory TheStandart footer."),
     ];
@@ -224,6 +227,15 @@ pub fn dispatch_tool(name: &str, args: &JsonValue) -> Result<JsonValue, String> 
             let safe = validate_safe_rel_path(rel)?;
             verify_plist_file(&safe)
         }
+        "oclp_parity_oracle" => Ok(run_parity_oracle()),
+        "oclp_compile_manifest" => {
+            let dir = args
+                .get("upstream_dir")
+                .and_then(|v| v.as_str())
+                .unwrap_or("..");
+            let compiled = compile_upstream_manifest(&PathBuf::from(dir))?;
+            Ok(compiled.to_json())
+        }
         "oclp_sync_upstream_check" => {
             let live = args.get("live").and_then(|v| v.as_bool()).unwrap_or(false);
             Ok(check_upstream_sync(live).to_json())
@@ -254,12 +266,11 @@ pub fn dispatch_tool(name: &str, args: &JsonValue) -> Result<JsonValue, String> 
             ]))
         }
         "oclp_dream_proposals" => {
-            let items = dream_evolution_proposals()
-                .into_iter()
-                .map(|p| p.to_json())
-                .collect();
+            let list = dream_evolution_proposals();
+            let count = list.len();
+            let items = list.into_iter().map(|p| p.to_json()).collect();
             Ok(obj(vec![
-                ("count", jnum(5.0)),
+                ("count", jnum(count as f64)),
                 ("proposals", JsonValue::Array(items)),
             ]))
         }
@@ -282,7 +293,7 @@ pub fn dispatch_tool(name: &str, args: &JsonValue) -> Result<JsonValue, String> 
             let id = args
                 .get("proposal_id")
                 .and_then(|v| v.as_str())
-                .unwrap_or("OCLP-SYNC-01-UPSTREAM-3X-MANIFEST-COMPILER");
+                .unwrap_or("OCLP-PEARL-03-PARALLEL-CHUNKED-KDK-VERIFIER");
             compile_ide_prompt(ide, id)
         }
         _ => Err(format!("Unknown MCP tool '{}'", name)),

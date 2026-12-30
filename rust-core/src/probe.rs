@@ -25,6 +25,7 @@ pub struct HardwareProbe {
     pub needs_usb11_patch: bool,
     pub is_apple_silicon: bool,
     pub apfs_snapshot_count: usize,
+    pub requires_pre_rc6_unpatch_check: bool,
     pub notes: String,
 }
 
@@ -49,6 +50,10 @@ impl HardwareProbe {
             ("needs_usb11_patch", jbool(self.needs_usb11_patch)),
             ("is_apple_silicon", jbool(self.is_apple_silicon)),
             ("apfs_snapshot_count", jnum(self.apfs_snapshot_count as f64)),
+            (
+                "requires_pre_rc6_unpatch_check",
+                jbool(self.requires_pre_rc6_unpatch_check),
+            ),
             ("notes", jstr(&self.notes)),
         ])
     }
@@ -65,6 +70,7 @@ pub fn probe_host(simulate_smbios: Option<&str>, target_macos: Option<u32>) -> R
         let target_os = target_macos.unwrap_or(26);
         let darwin = crate::catalog::macos_to_darwin(target_os).unwrap_or(25);
         let (ver, mkt) = darwin_to_macos(darwin);
+        let pre_rc6_unpatch = profile.gpu_class == "METAL_3802_SLIM" && darwin >= 25;
         return Ok(HardwareProbe {
             simulated: true,
             os_family: "macos-simulated".to_string(),
@@ -88,6 +94,7 @@ pub fn probe_host(simulate_smbios: Option<&str>, target_macos: Option<u32>) -> R
             needs_usb11_patch: profile.needs_usb11_patch,
             is_apple_silicon: false,
             apfs_snapshot_count: 1,
+            requires_pre_rc6_unpatch_check: pre_rc6_unpatch,
             notes: profile.notes.to_string(),
         });
     }
@@ -116,6 +123,7 @@ pub fn probe_host(simulate_smbios: Option<&str>, target_macos: Option<u32>) -> R
             needs_usb11_patch: false,
             is_apple_silicon: false,
             apfs_snapshot_count: 0,
+            requires_pre_rc6_unpatch_check: false,
             notes: "Cross-platform mode: build OpenCore 1.0.6 EFI configs for any Intel Mac SMBIOS safely.".to_string(),
         });
     }
@@ -160,17 +168,19 @@ pub fn probe_host(simulate_smbios: Option<&str>, target_macos: Option<u32>) -> R
                 "APPLE_NATIVE".to_string(),
                 false,
                 false,
-                "Apple Silicon host detected: OCLP root patching is NOT required on Apple Silicon; use this Mac as a blazing-fast Rust EFI Builder, Upstream 3.x Sync & USB Installer station for Intel Macs / Proxmox VMs.".to_string(),
+                "Apple Silicon host detected: OCLP root patching is NOT required on Apple Silicon; use this Mac as a blazing-fast Rust EFI Builder, Upstream 3.0.0-rc.6+ Sync & Dual-Slot USB/EFI station for Intel Macs / Proxmox VMs.".to_string(),
             )
         } else {
             (
                 "INTEL_GENERIC".to_string(),
-                "MODERN_BRCM".to_string(),
+                "ROOTLESS_MODERN_WIFI".to_string(),
                 false,
                 false,
                 "Live Intel Mac detected; verify GPU & Wi-Fi PCI IDs before root patching.".to_string(),
             )
         };
+
+    let requires_pre_rc6_unpatch_check = gpu_class == "METAL_3802_SLIM" && darwin_major == 25;
 
     Ok(HardwareProbe {
         simulated: false,
@@ -191,6 +201,7 @@ pub fn probe_host(simulate_smbios: Option<&str>, target_macos: Option<u32>) -> R
         needs_usb11_patch,
         is_apple_silicon,
         apfs_snapshot_count,
+        requires_pre_rc6_unpatch_check,
         notes,
     })
 }
@@ -215,5 +226,11 @@ mod tests {
         assert_eq!(p.macos_marketing, "macOS Tahoe");
         assert!(!p.cpu_has_avx2);
         assert!(p.needs_usb11_patch);
+    }
+
+    #[test]
+    fn pre_rc6_3802_unpatch_check_flagged_on_tahoe() {
+        let p = probe_host(Some("iMac14,2"), Some(26)).expect("probe");
+        assert!(p.requires_pre_rc6_unpatch_check);
     }
 }

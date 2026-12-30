@@ -1,6 +1,6 @@
 //! sHeriFF + NVIDIA SkillSpector Hardened Security, Crypto & Zero-PII Gate.
-//! 100% Pure Safe Rust (FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256, 64-bit FNV-1a,
-//! SEC-01 SSRF, SEC-02 XSS/HTML Sanitizer, SEC-03 Path/Command Guard,
+//! 100% Pure Safe Rust (FIPS 180-4 SHA-256, RFC 2104 HMAC-SHA256, Constant-Time Compare,
+//! 64-bit FNV-1a, SEC-01 SSRF, SEC-02 XSS/HTML Sanitizer, SEC-03 Path/Command Guard,
 //! SEC-04 Body Limit & Rate Limiter, SEC-05 Security Headers, Zero-PII Audit).
 
 use std::collections::HashMap;
@@ -130,6 +130,18 @@ pub fn hmac_sha256_hex(key: &[u8], msg: &[u8]) -> String {
     s
 }
 
+/// Constant-time byte slice equality (prevents timing side-channels on HMAC/SHA-256 checks).
+pub fn ct_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut diff: u8 = 0;
+    for (&x, &y) in a.iter().zip(b.iter()) {
+        diff |= x ^ y;
+    }
+    std::hint::black_box(diff) == 0
+}
+
 pub fn fnv1a_64(data: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf29ce484222325;
     for &b in data {
@@ -160,6 +172,7 @@ pub fn validate_upstream_url(url: &str) -> Result<(), String> {
         || host.ends_with(".local")
         || host == "0.0.0.0"
         || host == "::1"
+        || host.starts_with('[')
         || host.starts_with("127.")
         || host.starts_with("10.")
         || host.starts_with("169.254.")
@@ -197,7 +210,7 @@ pub fn escape_html_xml(input: &str) -> String {
     out
 }
 
-/// SEC-03: Reject path traversal (`..`), NUL bytes, or shell metacharacters.
+/// SEC-03: Reject path traversal (`..`), NUL bytes, or absolute paths.
 pub fn validate_safe_rel_path(raw: &str) -> Result<PathBuf, String> {
     if raw.is_empty() || raw.contains('\0') {
         return Err("SEC-03: empty or NUL path rejected".to_string());
@@ -255,12 +268,14 @@ impl RateLimiter {
     }
 }
 
-/// SEC-05: Standard hardened HTTP security headers.
+/// SEC-05: Hardened HTTP security headers.
 pub fn security_headers() -> String {
     format!(
         "X-Content-Type-Options: nosniff\r\n\
          X-Frame-Options: DENY\r\n\
          Referrer-Policy: no-referrer\r\n\
+         Cache-Control: no-store\r\n\
+         Permissions-Policy: geolocation=(), microphone=(), camera=()\r\n\
          Content-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'\r\n\
          X-NALA-Version: {}\r\n",
         crate::VERSION
@@ -275,7 +290,7 @@ pub struct PiiFinding {
 }
 
 /// sHeriFF Zero-PII & Zero-Secret static directory auditor.
-/// Uses pattern heuristics & non-plaintext checks; skips target/, .git/, .ncsp_backups/.
+/// Skips target/, .git/, .ncsp_backups/, dist/, node_modules/.
 pub fn audit_directory_pii(root: &Path) -> Result<(usize, Vec<PiiFinding>), String> {
     let mut files_scanned = 0usize;
     let mut findings = Vec::new();
@@ -303,14 +318,16 @@ fn scan_dir(dir: &Path, scanned: &mut usize, findings: &mut Vec<PiiFinding>) -> 
             let display = path.to_string_lossy().to_string();
             let pat_ssh = ["BEGIN ", "OPENSSH PRIVATE KEY"].concat();
             let pat_rsa = ["BEGIN ", "RSA PRIVATE KEY"].concat();
-            let pat_gh = ["gh", "p_"].concat();
+            let pat_ghp = ["gh", "p_"].concat();
+            let pat_gho = ["gh", "o_"].concat();
             let pat_sk = ["sk-", "proj-"].concat();
             let pat_users = ["/Us", "ers/"].concat();
             for (idx, line) in content.lines().enumerate() {
                 let ln = idx + 1;
                 if line.contains(&pat_ssh)
                     || line.contains(&pat_rsa)
-                    || line.contains(&pat_gh)
+                    || line.contains(&pat_ghp)
+                    || line.contains(&pat_gho)
                     || line.contains(&pat_sk)
                 {
                     findings.push(PiiFinding {
@@ -319,14 +336,18 @@ fn scan_dir(dir: &Path, scanned: &mut usize, findings: &mut Vec<PiiFinding>) -> 
                         rule: "PRIVATE_KEY_OR_API_TOKEN",
                     });
                 }
-                if contains_hardcoded_private_lan(line) && !line.contains("SEC-01") && !line.contains("starts_with") {
+                if contains_hardcoded_private_lan(line)
+                    && !line.contains("SEC-01")
+                    && !line.contains("starts_with")
+                {
                     findings.push(PiiFinding {
                         file: display.clone(),
                         line: ln,
                         rule: "HARDCODED_RFC1918_OR_TAILSCALE_IP",
                     });
                 }
-                if line.contains(&pat_users) && !line.contains("$HOME") && !line.contains("example") {
+                if line.contains(&pat_users) && !line.contains("$HOME") && !line.contains("example")
+                {
                     findings.push(PiiFinding {
                         file: display.clone(),
                         line: ln,
@@ -347,7 +368,6 @@ fn is_text_source(path: &Path) -> bool {
 }
 
 fn contains_hardcoded_private_lan(line: &str) -> bool {
-    // Detect literal RFC1918 192.168.x.y or Tailscale CGNAT 100.64-127.x.y patterns
     for token in line.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
         let parts: Vec<&str> = token.split('.').collect();
         if parts.len() == 4
@@ -378,10 +398,20 @@ mod tests {
     }
 
     #[test]
+    fn constant_time_hmac_verify() {
+        let mac1 = hmac_sha256_hex(b"nala-key", b"oclp-3.0.0-rc.6");
+        let mac2 = hmac_sha256_hex(b"nala-key", b"oclp-3.0.0-rc.6");
+        let mac3 = hmac_sha256_hex(b"wrong-key", b"oclp-3.0.0-rc.6");
+        assert!(ct_eq(mac1.as_bytes(), mac2.as_bytes()));
+        assert!(!ct_eq(mac1.as_bytes(), mac3.as_bytes()));
+    }
+
+    #[test]
     fn ssrf_blocks_private_and_allows_dortania() {
         assert!(validate_upstream_url("https://github.com/dortania/OpenCore-Legacy-Patcher").is_ok());
         assert!(validate_upstream_url("http://github.com/dortania").is_err());
         assert!(validate_upstream_url("https://127.0.0.1/test").is_err());
+        assert!(validate_upstream_url("https://[::1]/test").is_err());
         assert!(validate_upstream_url("https://169.254.169.254/latest").is_err());
         assert!(validate_upstream_url("https://172.16.0.1/secret").is_err());
     }

@@ -1,4 +1,4 @@
-//! Upstream Dortania OpenCore Legacy Patcher v3.x (`main` & `3.0.0-rc.x`) Sync & Drift Engine.
+//! Upstream Dortania OpenCore Legacy Patcher v3.x (`main` & `3.0.0-rc.6+`) Sync & Drift Engine.
 //! Strictly read-only inspection + deterministic NCSP-safe Git sync command builder (Zero Force-Push).
 
 use crate::json::{JsonValue, jbool, jnum, jstr, obj, parse_json};
@@ -15,7 +15,7 @@ pub struct UpstreamSyncReport {
     pub fork_repo: &'static str,
     pub upstream_latest_release: String,
     pub upstream_main_sha: String,
-    pub fork_main_sha: String,
+    pub fork_upstream_clean_sha: String,
     pub commits_behind: u64,
     pub files_changed_upstream: u64,
     pub sync_recommended: bool,
@@ -31,7 +31,7 @@ impl UpstreamSyncReport {
             ("fork_repo", jstr(self.fork_repo)),
             ("upstream_latest_release", jstr(&self.upstream_latest_release)),
             ("upstream_main_sha", jstr(&self.upstream_main_sha)),
-            ("fork_main_sha", jstr(&self.fork_main_sha)),
+            ("fork_upstream_clean_sha", jstr(&self.fork_upstream_clean_sha)),
             ("commits_behind", jnum(self.commits_behind as f64)),
             ("files_changed_upstream", jnum(self.files_changed_upstream as f64)),
             ("sync_recommended", jbool(self.sync_recommended)),
@@ -49,25 +49,23 @@ pub fn check_upstream_sync(live_network: bool) -> UpstreamSyncReport {
         live_checked: false,
         upstream_repo: UPSTREAM_REPO,
         fork_repo: FORK_REPO,
-        upstream_latest_release: "3.0.0-rc.5".to_string(),
-        upstream_main_sha: "d7a3d94".to_string(),
-        fork_main_sha: "af9b49a".to_string(),
-        commits_behind: 99,
-        files_changed_upstream: 237,
-        sync_recommended: true,
+        upstream_latest_release: "3.0.0-rc.6".to_string(),
+        upstream_main_sha: "5ef16760".to_string(),
+        fork_upstream_clean_sha: "5ef16760".to_string(),
+        commits_behind: 0,
+        files_changed_upstream: 0,
+        sync_recommended: false,
         safe_sync_commands: vec![
-            "# 1. NCSP Atomic Backup Bundle of current v2.5.0 fork (Zero Data Loss)".to_string(),
-            "git clone --mirror https://github.com/Master-MD/NALA-OpenCore-Legacy-Patcher.git nala-oclp-pre-v3.git && git -C nala-oclp-pre-v3.git bundle create ../ncsp_pre_v3_backup.bundle --all".to_string(),
-            "# 2. Fresh Clone + Tag legacy v2.5.0 state before pulling Dortania 3.x".to_string(),
-            "git clone https://github.com/Master-MD/NALA-OpenCore-Legacy-Patcher.git NALA-OCLP-v3-Upstream && cd NALA-OCLP-v3-Upstream".to_string(),
-            "git tag -a backup-v2.5.0-pre-v3 -m 'NCSP pre-v3 backup tag'".to_string(),
-            "# 3. Add Official Dortania Upstream & Fast-Forward Sync to latest 3.x main".to_string(),
-            "git remote add upstream https://github.com/dortania/OpenCore-Legacy-Patcher.git".to_string(),
-            "git fetch upstream --tags && git merge --ff-only upstream/main".to_string(),
-            "# 4. Verify SHA-256 & run NALA-oclp-rs parity + sHeriFF Zero-PII gate before pushing".to_string(),
-            "nala-oclp-rs doctor && nala-oclp-rs audit-pii .".to_string(),
+            "# 1. NCSP Atomic Backup Bundle before pulling future Dortania 3.x updates".to_string(),
+            "git clone --mirror https://github.com/Master-MD/NALA-OpenCore-Legacy-Patcher.git nala-oclp-bak.git && git -C nala-oclp-bak.git bundle create ../ncsp_pre_sync_backup.bundle --all".to_string(),
+            "# 2. Update upstream-3x-clean via fast-forward and merge cleanly into main (zero conflicts with rust-core/)".to_string(),
+            "git fetch upstream main --tags && git checkout upstream-3x-clean && git merge --ff-only upstream/main".to_string(),
+            "git checkout main && git merge --no-edit upstream-3x-clean".to_string(),
+            "# 3. Recompile Zero-Drift Manifest + Parity Oracle + sHeriFF Zero-PII Gate".to_string(),
+            "nala-oclp-rs compile-manifest --upstream-dir . --out rust-core/oclp_v3_manifest.json".to_string(),
+            "nala-oclp-rs parity-oracle && nala-oclp-rs audit-pii rust-core".to_string(),
         ],
-        notes: "Offline baseline (2026-11-21): Fork is clean v2.5.0 (af9b49a), 0 custom commits ahead, 99 commits behind dortania/main (v3.0.0-rc.5+ / Tahoe). Clean fast-forward merge possible with 0 conflicts!".to_string(),
+        notes: "Baseline synced to Dortania 3.0.0-rc.6+ (5ef16760, PatcherSupportPkg 2.0.14, Rootless Wireless + T1 1.3.0). Run with --live to check for newer upstream commits.".to_string(),
     };
 
     if !live_network {
@@ -92,22 +90,22 @@ pub fn check_upstream_sync(live_network: bool) -> UpstreamSyncReport {
         && let Ok(val) = parse_json(&up_json)
         && let Some(sha) = val.get("sha").and_then(|v| v.as_str())
     {
-        report.upstream_main_sha = sha.chars().take(7).collect();
+        report.upstream_main_sha = sha.chars().take(8).collect();
         report.live_checked = true;
     }
 
-    if let Some(fk_json) = fetch_github_api(&format!("repos/{}/commits/main", FORK_REPO))
+    if let Some(fk_json) = fetch_github_api(&format!("repos/{}/commits/upstream-3x-clean", FORK_REPO))
         && let Ok(val) = parse_json(&fk_json)
         && let Some(sha) = val.get("sha").and_then(|v| v.as_str())
     {
-        report.fork_main_sha = sha.chars().take(7).collect();
+        report.fork_upstream_clean_sha = sha.chars().take(8).collect();
         report.live_checked = true;
     }
 
-    if report.live_checked && report.fork_main_sha != report.upstream_main_sha {
+    if report.live_checked && report.fork_upstream_clean_sha != report.upstream_main_sha {
         let cmp_ep = format!(
             "repos/{}/compare/{}...main",
-            UPSTREAM_REPO, report.fork_main_sha
+            UPSTREAM_REPO, report.fork_upstream_clean_sha
         );
         if let Some(cmp_json) = fetch_github_api(&cmp_ep)
             && let Ok(val) = parse_json(&cmp_json)
@@ -120,8 +118,8 @@ pub fn check_upstream_sync(live_network: bool) -> UpstreamSyncReport {
             }
             report.sync_recommended = report.commits_behind > 0;
             report.notes = format!(
-                "Live GitHub verification OK: fork {} is {} commits behind upstream {} ({}). Fast-forward upgrade ready.",
-                report.fork_main_sha,
+                "Live GitHub verification OK: upstream-3x-clean ({}) is {} commits behind dortania/main {} ({}).",
+                report.fork_upstream_clean_sha,
                 report.commits_behind,
                 report.upstream_main_sha,
                 report.upstream_latest_release
@@ -130,7 +128,10 @@ pub fn check_upstream_sync(live_network: bool) -> UpstreamSyncReport {
     } else if report.live_checked {
         report.commits_behind = 0;
         report.sync_recommended = false;
-        report.notes = "Live GitHub verification OK: fork is 100% synchronized with upstream main.".to_string();
+        report.notes = format!(
+            "Live GitHub verification OK: 100% synchronized with dortania/main {} ({}).",
+            report.upstream_main_sha, report.upstream_latest_release
+        );
     }
 
     report

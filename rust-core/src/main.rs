@@ -4,16 +4,21 @@ use nala_oclp_rs::bench::run_benchmarks;
 use nala_oclp_rs::catalog::catalog_as_json;
 use nala_oclp_rs::dream_rsi::{compile_ide_prompt, dream_evolution_proposals, execute_2click_gate};
 use nala_oclp_rs::efi_builder::{
-    EfiBuildOptions, synthesize_config_plist, verify_plist_file, write_efi_staging,
+    EfiBuildOptions, run_parity_oracle, synthesize_config_plist, verify_plist_file,
+    write_efi_staging,
 };
 use nala_oclp_rs::json::{JsonValue, jbool, jnum, jstr, obj};
+use nala_oclp_rs::manifest::{compile_upstream_manifest, verify_manifest_file};
 use nala_oclp_rs::mcp::run_stdio_mcp_server;
 use nala_oclp_rs::probe::probe_host;
 use nala_oclp_rs::security::{audit_directory_pii, validate_safe_rel_path};
 use nala_oclp_rs::server::serve_http;
-use nala_oclp_rs::sys_patch::{build_root_patch_plan, create_ncsp_snapshot};
+use nala_oclp_rs::sys_patch::{
+    build_root_patch_plan, create_ncsp_snapshot, rollback_dual_slot_efi, stage_dual_slot_efi,
+};
 use nala_oclp_rs::upstream_sync::check_upstream_sync;
 use std::env;
+use std::fs;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -86,12 +91,81 @@ fn run_cli(args: &[String]) -> Result<(), String> {
             }
             Ok(())
         }
+        "dual-slot-efi" => {
+            let efi_root = flag_value(args, "--efi-root")
+                .ok_or("Usage: nala-oclp-rs dual-slot-efi --efi-root <dir> [--smbios MacPro5,1 --target-macos 26 | --rollback]")?;
+            let root_path = PathBuf::from(&efi_root);
+            if has_flag(args, "--rollback") {
+                let res = rollback_dual_slot_efi(&root_path)?;
+                println!("{}", res.to_json_pretty());
+                return Ok(());
+            }
+            let smbios = flag_value(args, "--smbios").unwrap_or_else(|| "MacPro5,1".to_string());
+            let target_macos = flag_value(args, "--target-macos")
+                .and_then(|s| s.parse::<u32>().ok())
+                .unwrap_or(26);
+            let vega20 = has_flag(args, "--vega20-proxmox");
+            let art = synthesize_config_plist(&EfiBuildOptions {
+                smbios,
+                target_macos_major: target_macos,
+                vega20_proxmox_mode: vega20,
+                ..Default::default()
+            })?;
+            let res = stage_dual_slot_efi(&root_path, &art)?;
+            println!("{}", res.to_json_pretty());
+            Ok(())
+        }
         "verify-plist" => {
-            let path = args.get(1).ok_or("Usage: nala-oclp-rs verify-plist <path/to/config.plist>")?;
+            let path = args
+                .get(1)
+                .ok_or("Usage: nala-oclp-rs verify-plist <path/to/config.plist>")?;
             let res = verify_plist_file(&PathBuf::from(path))?;
             println!("{}", res.to_json_pretty());
             if res.get("overall_pass").and_then(|v| v.as_bool()) != Some(true) {
                 return Err("Plist verification failed".to_string());
+            }
+            Ok(())
+        }
+        "parity-oracle" => {
+            let res = run_parity_oracle();
+            println!("{}", res.to_json_pretty());
+            if res.get("overall_pass").and_then(|v| v.as_bool()) != Some(true) {
+                return Err("OCLP-RSI-02 Parity Oracle reported failures".to_string());
+            }
+            Ok(())
+        }
+        "compile-manifest" => {
+            let upstream_dir =
+                flag_value(args, "--upstream-dir").unwrap_or_else(|| "..".to_string());
+            let compiled = compile_upstream_manifest(&PathBuf::from(&upstream_dir))?;
+            let json_str = compiled.to_json().to_json_pretty();
+            if let Some(out_path) = flag_value(args, "--out") {
+                fs::write(&out_path, &json_str)
+                    .map_err(|e| format!("write manifest '{}': {}", out_path, e))?;
+                println!(
+                    "{}",
+                    obj(vec![
+                        ("written", jstr(out_path)),
+                        ("version_count", jnum(compiled.constants_versions.len() as f64)),
+                        ("supported_smbios_count", jnum(compiled.supported_smbios.len() as f64)),
+                        ("payload_sha256", jstr(compiled.payload_sha256)),
+                        ("manifest_hmac_sha256", jstr(compiled.manifest_hmac_sha256)),
+                    ])
+                    .to_json_pretty()
+                );
+            } else {
+                println!("{}", json_str);
+            }
+            Ok(())
+        }
+        "verify-manifest" => {
+            let path = args
+                .get(1)
+                .ok_or("Usage: nala-oclp-rs verify-manifest <path/to/oclp_v3_manifest.json>")?;
+            let res = verify_manifest_file(&PathBuf::from(path))?;
+            println!("{}", res.to_json_pretty());
+            if res.get("overall_pass").and_then(|v| v.as_bool()) != Some(true) {
+                return Err("Manifest SHA-256 / constant-time HMAC verification failed".to_string());
             }
             Ok(())
         }
@@ -124,7 +198,7 @@ fn run_cli(args: &[String]) -> Result<(), String> {
         "dream" => {
             if let Some(ide) = flag_value(args, "--compile-prompt") {
                 let id = flag_value(args, "--proposal")
-                    .unwrap_or_else(|| "OCLP-SYNC-01-UPSTREAM-3X-MANIFEST-COMPILER".to_string());
+                    .unwrap_or_else(|| "OCLP-PEARL-03-PARALLEL-CHUNKED-KDK-VERIFIER".to_string());
                 let res = compile_ide_prompt(&ide, &id)?;
                 println!("{}", res.get("prompt").and_then(|v| v.as_str()).unwrap_or(""));
                 return Ok(());
@@ -181,6 +255,7 @@ fn run_cli(args: &[String]) -> Result<(), String> {
         "doctor" => {
             let probe = probe_host(None, None)?;
             let bench = run_benchmarks();
+            let oracle = run_parity_oracle();
             let sim_efi = synthesize_config_plist(&EfiBuildOptions {
                 smbios: "MacPro5,1".to_string(),
                 target_macos_major: 26,
@@ -191,9 +266,14 @@ fn run_cli(args: &[String]) -> Result<(), String> {
                 ("version", jstr(nala_oclp_rs::VERSION)),
                 ("upstream_oclp", jstr(nala_oclp_rs::UPSTREAM_OCLP_TAG)),
                 ("opencore_version", jstr(nala_oclp_rs::UPSTREAM_OPENCORE_VERSION)),
+                ("patcher_support_pkg", jstr(nala_oclp_rs::UPSTREAM_PATCHER_SUPPORT_PKG)),
                 ("rust_safety", jstr("#![forbid(unsafe_code)] · 0 Crates · 0% Python")),
                 ("host_probe", probe.to_json()),
                 ("tahoe_macpro51_self_test_sha256", jstr(sim_efi.plist_sha256)),
+                (
+                    "parity_oracle_pass",
+                    jbool(oracle.get("overall_pass").and_then(|v| v.as_bool()) == Some(true)),
+                ),
                 ("benchmarks", bench),
             ]);
             println!("{}", out.to_json_pretty());
@@ -218,12 +298,16 @@ fn flag_value(args: &[String], flag: &str) -> Option<String> {
 
 fn print_help() {
     println!(
-        "NALA-oclp-rs {} — 100% Native Pure Safe Rust OpenCore Legacy Patcher v3.x Control-Plane\n\n\
+        "NALA-oclp-rs {} — 100% Native Pure Safe Rust OpenCore Legacy Patcher v3.0.0-rc.6+ Control-Plane\n\n\
          USAGE:\n\
            nala-oclp-rs detect [--simulate <SMBIOS>] [--target-macos <11..15|26>]\n\
            nala-oclp-rs catalog\n\
            nala-oclp-rs build-efi --smbios <SMBIOS> [--target-macos 26] [--vega20-proxmox] [--verbose] [--out <dir>] [--print-xml]\n\
+           nala-oclp-rs dual-slot-efi --efi-root <dir> [--smbios <SMBIOS> --target-macos 26 | --rollback]\n\
            nala-oclp-rs verify-plist <path/to/config.plist>\n\
+           nala-oclp-rs parity-oracle\n\
+           nala-oclp-rs compile-manifest [--upstream-dir ..] [--out oclp_v3_manifest.json]\n\
+           nala-oclp-rs verify-manifest <path/to/oclp_v3_manifest.json>\n\
            nala-oclp-rs plan-patch [--simulate <SMBIOS>] [--target-macos 26]\n\
            nala-oclp-rs sync-upstream [--live]\n\
            nala-oclp-rs ncsp-snapshot [--label <name>] [--out <rel_dir>]\n\

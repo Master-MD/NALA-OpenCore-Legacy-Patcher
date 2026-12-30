@@ -1,13 +1,13 @@
 [package]
 name = "nala-oclp-rs"
-version = "3.0.0-nala.6.6.6"
+version = "3.0.0-rc.6-nala.2"
 edition = "2024"
 license = "BSD-3-Clause"
 authors = [
-    "Dhinak G & Mykola Grymalyuk (Upstream OpenCore Legacy Patcher v3.0.0)",
+    "Dhinak G & Mykola Grymalyuk (Upstream OpenCore Legacy Patcher v3.0.0-rc.6)",
     "NALA Engineering (100% Native Pure Safe Rust Control-Plane & Orchestrator)"
 ]
-description = "100% Native Pure Safe Rust (Edition 2024, #![forbid(unsafe_code)], 0 External Crates, Zero-Python) OpenCore Legacy Patcher v3.x (macOS 11 Big Sur - macOS 26 Tahoe) Control-Plane, Deterministic OpenCore 1.0.6 EFI Builder, Upstream Dortania 3.x SHA-256 Payload Sync, NCSP v2.5 APFS Snapshot/Rollback Guardian, 12-Tool Stdio MCP Server & AAA Anti-AI-Slop 2-Click Dream/REA/RSI Cockpit"
+description = "100% Native Pure Safe Rust (Edition 2024, #![forbid(unsafe_code)], 0 External Crates, Zero-Python) OpenCore Legacy Patcher v3.x (3.0.0-rc.6+ / macOS 11 Big Sur - macOS 26 Tahoe) Control-Plane, Deterministic OpenCore 1.0.6 EFI Builder, Upstream Manifest Compiler (OCLP-SYNC-01), Differential Plist Parity Oracle (OCLP-RSI-02), Dual-Slot EFI-A/B & NCSP v2.5 APFS Rollback Guardian (OCLP-DREAM-04), 14-Tool MCP Server & AAA Anti-AI-Slop 2-Click Cockpit"
 repository = "https://github.com/Master-MD/NALA-OpenCore-Legacy-Patcher"
 readme = "README.md"
 keywords = ["opencore", "macos", "tahoe", "rust", "efi"]

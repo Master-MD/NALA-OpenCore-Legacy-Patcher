@@ -1,6 +1,8 @@
-//! Authentic Upstream OCLP v3.0.0 (`dortania/OpenCore-Legacy-Patcher` main / `3.0.0-rc.5+` d7a3d94)
-//! SSOT Component Catalog, Darwin 20..25 <-> macOS 11..26 Tahoe Version Mapper,
-//! Supported Legacy Mac SMBIOS Registry & Hardware Patchset Rules.
+//! Authentic Upstream OCLP v3.0.0-rc.6+ (`dortania/OpenCore-Legacy-Patcher` main @ `5ef16760`)
+//! SSOT Component Catalog, Darwin 20..27 <-> macOS 11..27 Version Mapper,
+//! Supported Legacy Mac SMBIOS Registry & 3.0.0-rc.6 Hardware Patchset Rules
+//! (Rootless Wireless + Coexistence Daemon, Slimmed 3802 Metal + Full 3802/31001 Coexistence,
+//! Split Legacy GCN, T1 AppleKeyStore 1.3.0 Online Services Fix, MacBook4,1 GMA X3100, MacPro3,1).
 
 use crate::json::{JsonValue, jbool, jnum, jstr, obj};
 
@@ -8,7 +10,7 @@ use crate::json::{JsonValue, jbool, jnum, jstr, obj};
 pub struct UpstreamPayloadSpec {
     pub name: &'static str,
     pub version: &'static str,
-    pub category: &'static str, // "BOOTLOADER" | "KEXT_ACIDANTHERA" | "KEXT_APPLE_LEGACY" | "SUPPORT_PKG"
+    pub category: &'static str, // "BOOTLOADER" | "KEXT_ACIDANTHERA" | "KEXT_APPLE_LEGACY" | "KEXT_DORTANIA" | "SUPPORT_PKG"
     pub binary_format: &'static str,
     pub rust_rewriteable: bool,
     pub reason: &'static str,
@@ -21,15 +23,15 @@ pub struct MacModelProfile {
     pub family: &'static str,
     pub year: u16,
     pub cpu_has_avx2: bool,
-    pub gpu_class: &'static str, // "METAL_3802" | "METAL_31001" | "NON_METAL" | "AMD_VEGA20" | "AMD_POLARIS_GCN" | "AMD_NAVI"
-    pub wifi_class: &'static str, // "MODERN_BRCM" | "LEGACY_BRCM_TAHOE" | "LEGACY_ATHEROS_TAHOE" | "NONE"
+    pub gpu_class: &'static str, // "METAL_3802_SLIM" | "METAL_31001" | "NON_METAL" | "AMD_VEGA20" | "AMD_POLARIS" | "AMD_LEGACY_GCN" | "INTEL_GMA_X3100"
+    pub wifi_class: &'static str, // "ROOTLESS_MODERN_WIFI" | "LEGACY_BRCM_TAHOE" | "LEGACY_ATHEROS_TAHOE" | "NONE"
     pub has_t1_chip: bool,
     pub needs_usb11_patch: bool,
     pub tahoe_supported_v3: bool,
     pub notes: &'static str,
 }
 
-/// Official OCLP 3.0.0 (`main` commit d7a3d94 / `3.0.0-rc.5+`) Binary Payload Matrix.
+/// Official OCLP 3.0.0-rc.6+ (`main` commit `5ef16760`) Binary Payload Matrix.
 pub fn upstream_v3_payloads() -> Vec<UpstreamPayloadSpec> {
     vec![
         UpstreamPayloadSpec {
@@ -43,11 +45,11 @@ pub fn upstream_v3_payloads() -> Vec<UpstreamPayloadSpec> {
         },
         UpstreamPayloadSpec {
             name: "PatcherSupportPkg",
-            version: "2.0.5",
+            version: "2.0.14",
             category: "SUPPORT_PKG",
             binary_format: "DMG / Universal-Binaries (Apple Mach-O)",
             rust_rewriteable: false,
-            reason: "Contains signed/extracted Apple Metal 31001/3802, Non-Metal & AirPort legacy frameworks needed by WindowServer & dyld_shared_cache.",
+            reason: "3.0.0-rc.6+ updated support package: Slimmed 3802 Metal + 3802/31001 coexistence, Split Legacy GCN, Broadwell/Haswell, Non-Metal & Tahoe wireless binaries.",
             source_repo: "https://github.com/dortania/PatcherSupportPkg",
         },
         UpstreamPayloadSpec {
@@ -119,8 +121,35 @@ pub fn upstream_v3_payloads() -> Vec<UpstreamPayloadSpec> {
             category: "KEXT_ACIDANTHERA",
             binary_format: "XNU Mach-O Kernel Extension",
             rust_rewriteable: false,
-            reason: "Legacy Broadcom Wi-Fi support (paired with Tahoe wireless root patches in OCLP 3.0.0).",
+            reason: "Legacy Broadcom Wi-Fi support paired with 3.0.0-rc.6 rootless & Tahoe wireless stacks.",
             source_repo: "https://github.com/acidanthera/AirPortBrcmFixup",
+        },
+        UpstreamPayloadSpec {
+            name: "LegacyWiFiCompat.kext",
+            version: "1.0.0",
+            category: "KEXT_DORTANIA",
+            binary_format: "XNU Mach-O Kernel Extension",
+            rust_rewriteable: false,
+            reason: "NEW in 3.0.0-rc.6 (`567d4361`): enables rootless wireless patches & coexistence daemon with IOSkywalkFamily 1.2.1 + IO80211FamilyLegacy 1.0.1.",
+            source_repo: "https://github.com/dortania/OpenCore-Legacy-Patcher",
+        },
+        UpstreamPayloadSpec {
+            name: "IOSkywalkFamily / IO80211FamilyLegacy",
+            version: "1.2.1 / 1.0.1",
+            category: "KEXT_APPLE_LEGACY",
+            binary_format: "XNU Mach-O Kernel Extension",
+            rust_rewriteable: false,
+            reason: "Updated in 3.0.0-rc.6 (+ AirPortBrcmNIC-Tahoe 1.0.1) for clean coexistence & Tahoe wireless stability.",
+            source_repo: "https://github.com/dortania/OpenCore-Legacy-Patcher",
+        },
+        UpstreamPayloadSpec {
+            name: "AMFIPass.kext",
+            version: "1.4.1",
+            category: "KEXT_DORTANIA",
+            binary_format: "XNU Mach-O Kernel Extension",
+            rust_rewriteable: false,
+            reason: "Selective AMFI bypass for patched frameworks while keeping modern macOS entitlements safe (min 1.2.1).",
+            source_repo: "https://github.com/dortania/OpenCore-Legacy-Patcher",
         },
         UpstreamPayloadSpec {
             name: "NoAVXFSCompressionTypeZlib (Tahoe)",
@@ -133,18 +162,17 @@ pub fn upstream_v3_payloads() -> Vec<UpstreamPayloadSpec> {
         },
         UpstreamPayloadSpec {
             name: "AppleKeyStore (T1 Tahoe)",
-            version: "1.2.0",
+            version: "1.3.0",
             category: "KEXT_APPLE_LEGACY",
             binary_format: "XNU Mach-O Kernel Extension",
             rust_rewriteable: false,
-            reason: "Restores Touch Bar / T1 security enclave & FileVault 2 compatibility on macOS 26 Tahoe.",
+            reason: "Updated in 3.0.0-rc.6 (`f937492d`): restores Touch Bar / T1 security enclave, FileVault 2 & Apple Online Services on macOS 26 Tahoe.",
             source_repo: "https://github.com/dortania/OpenCore-Legacy-Patcher",
         },
     ]
 }
 
-/// Curated representative & high-priority Legacy Mac + Workstation SMBIOS catalog
-/// synced with Dortania OCLP 3.0.0 (`model_array.py`).
+/// Curated Legacy Mac + Workstation SMBIOS catalog synced with Dortania OCLP 3.0.0-rc.6+ (`model_array.py`).
 pub fn model_catalog() -> Vec<MacModelProfile> {
     vec![
         MacModelProfile {
@@ -152,19 +180,19 @@ pub fn model_catalog() -> Vec<MacModelProfile> {
             family: "Mac Pro (2010-2012 Cheesegrater / Dual Xeon)",
             year: 2012,
             cpu_has_avx2: false,
-            gpu_class: "AMD_POLARIS_GCN",
+            gpu_class: "AMD_POLARIS",
             wifi_class: "LEGACY_BRCM_TAHOE",
             has_t1_chip: false,
             needs_usb11_patch: true,
             tahoe_supported_v3: true,
-            notes: "Requires CryptexFixup 1.0.5 (MaxKernel=''), NoAVXFSCompressionTypeZlib 26.7, USB 1.1 UHCI/OHCI, and Metal 31001/3802 or Polaris/Vega GPU.",
+            notes: "Requires CryptexFixup 1.0.5 (MaxKernel=''), NoAVXFSCompressionTypeZlib 26.7, USB 1.1 UHCI/OHCI, and Polaris/Vega or Metal 3802/31001 coexistence GPU.",
         },
         MacModelProfile {
             smbios: "MacPro4,1",
             family: "Mac Pro (2009 Nehalem / Flashed 5,1)",
             year: 2009,
             cpu_has_avx2: false,
-            gpu_class: "AMD_POLARIS_GCN",
+            gpu_class: "AMD_POLARIS",
             wifi_class: "LEGACY_BRCM_TAHOE",
             has_t1_chip: false,
             needs_usb11_patch: true,
@@ -172,16 +200,28 @@ pub fn model_catalog() -> Vec<MacModelProfile> {
             notes: "Firmware 5,1 flash recommended; non-AVX2 Xeon requires CryptexFixup 1.0.5 + USB 1.1 injector.",
         },
         MacModelProfile {
+            smbios: "MacPro3,1",
+            family: "Mac Pro (Early 2008 Penryn Dual-CPU)",
+            year: 2008,
+            cpu_has_avx2: false,
+            gpu_class: "AMD_LEGACY_GCN",
+            wifi_class: "LEGACY_ATHEROS_TAHOE",
+            has_t1_chip: false,
+            needs_usb11_patch: true,
+            tahoe_supported_v3: true,
+            notes: "OCLP 3.0.0 fixes Dual-CPU panic on macOS 15+ and Penryn booting on macOS 26.4+; uses Split Legacy GCN patch set (`04df2cb9`).",
+        },
+        MacModelProfile {
             smbios: "MacPro6,1",
             family: "Mac Pro (2013 Trashcan Dual FirePro)",
             year: 2013,
             cpu_has_avx2: false,
-            gpu_class: "METAL_3802",
-            wifi_class: "MODERN_BRCM",
+            gpu_class: "AMD_LEGACY_GCN",
+            wifi_class: "ROOTLESS_MODERN_WIFI",
             has_t1_chip: false,
             needs_usb11_patch: false,
             tahoe_supported_v3: true,
-            notes: "Ivy Bridge-EP lacks AVX2; dual AMD FirePro D300/D500/D700 use Legacy GCN / Metal 3802 root patches.",
+            notes: "Ivy Bridge-EP lacks AVX2; dual FirePro D300/D500/D700 use 3.0.0-rc.6 Split Legacy GCN + Rootless Modern Wireless (`LegacyWiFiCompat 1.0.0`).",
         },
         MacModelProfile {
             smbios: "MacPro7,1-Vega20-KVM",
@@ -193,91 +233,91 @@ pub fn model_catalog() -> Vec<MacModelProfile> {
             has_t1_chip: false,
             needs_usb11_patch: false,
             tahoe_supported_v3: true,
-            notes: "Never spoof PCI 0x66a1 to 0x66af; keep AppleVirtualGraphics unblocked; inject patched 64 KB ATOM VBIOS via ATY,bin_image; KDK + Universal-Binaries root patch resolves Rosetta dyld_shared_cache missing AMDRadeonX5000MTLDriver.",
+            notes: "Never spoof PCI 0x66a1 to 0x66af; keep AppleVirtualGraphics unblocked; inject patched 64 KB ATOM VBIOS via ATY,bin_image; PatcherSupportPkg 2.0.14 + KDK fixes Rosetta dyld_shared_cache missing AMDRadeonX5000MTLDriver.",
         },
         MacModelProfile {
             smbios: "MacBookPro11,5",
             family: "MacBook Pro 15-inch (Mid 2015 Haswell + R9 M370X)",
             year: 2015,
             cpu_has_avx2: true,
-            gpu_class: "METAL_3802",
-            wifi_class: "MODERN_BRCM",
+            gpu_class: "METAL_3802_SLIM",
+            wifi_class: "ROOTLESS_MODERN_WIFI",
             has_t1_chip: false,
             needs_usb11_patch: false,
             tahoe_supported_v3: true,
-            notes: "Haswell AVX2 native; Intel Iris Pro + AMD Legacy GCN require Metal 3802 + Tahoe wireless patches.",
+            notes: "Haswell AVX2 native; 3.0.0-rc.6 Slimmed 3802 Metal + Split Legacy GCN + Rootless Wireless (`567d4361`). Unpatch first if upgrading from 3.0.0-rc.1..5!",
         },
         MacModelProfile {
             smbios: "MacBookPro13,3",
             family: "MacBook Pro 15-inch (2016 Skylake + Touch Bar T1)",
             year: 2016,
             cpu_has_avx2: true,
-            gpu_class: "AMD_POLARIS_GCN",
-            wifi_class: "MODERN_BRCM",
+            gpu_class: "AMD_POLARIS",
+            wifi_class: "ROOTLESS_MODERN_WIFI",
             has_t1_chip: true,
             needs_usb11_patch: false,
             tahoe_supported_v3: true,
-            notes: "Requires OCLP 3.0.0 T1 coprocessor & AppleKeyStore Tahoe 1.2.0 patches + FileVault 2 Tahoe restore.",
+            notes: "Requires OCLP 3.0.0-rc.6 T1 coprocessor + AppleKeyStore 1.3.0 (online services fix `f937492d`) + Rootless Wireless + FileVault 2 Tahoe.",
         },
         MacModelProfile {
             smbios: "MacBookPro14,3",
             family: "MacBook Pro 15-inch (2017 Kaby Lake + Touch Bar T1)",
             year: 2017,
             cpu_has_avx2: true,
-            gpu_class: "AMD_POLARIS_GCN",
-            wifi_class: "MODERN_BRCM",
+            gpu_class: "AMD_POLARIS",
+            wifi_class: "ROOTLESS_MODERN_WIFI",
             has_t1_chip: true,
             needs_usb11_patch: false,
             tahoe_supported_v3: true,
-            notes: "Kaby Lake + Radeon Pro 555/560 + T1 security enclave patches in OCLP 3.0.0.",
+            notes: "Kaby Lake + Radeon Pro 555/560 + T1 AppleKeyStore 1.3.0 online services fix + Rootless Wireless in 3.0.0-rc.6.",
         },
         MacModelProfile {
             smbios: "iMac14,2",
             family: "iMac 27-inch (Late 2013 Haswell + NVIDIA Kepler)",
             year: 2013,
             cpu_has_avx2: true,
-            gpu_class: "METAL_3802",
-            wifi_class: "MODERN_BRCM",
+            gpu_class: "METAL_3802_SLIM",
+            wifi_class: "ROOTLESS_MODERN_WIFI",
             has_t1_chip: false,
             needs_usb11_patch: false,
             tahoe_supported_v3: true,
-            notes: "NVIDIA Kepler Metal 3802 + Modern Wireless root patch set.",
+            notes: "NVIDIA Kepler Slimmed 3802 Metal (`#1191`) + Rootless Wireless (`LegacyWiFiCompat 1.0.0`). Unpatch required if migrating from pre-rc.6 3802 build.",
         },
         MacModelProfile {
             smbios: "iMac18,3",
             family: "iMac 27-inch Retina 5K (2017 Kaby Lake + Polaris)",
             year: 2017,
             cpu_has_avx2: true,
-            gpu_class: "AMD_POLARIS_GCN",
-            wifi_class: "MODERN_BRCM",
+            gpu_class: "AMD_POLARIS",
+            wifi_class: "ROOTLESS_MODERN_WIFI",
             has_t1_chip: false,
             needs_usb11_patch: false,
             tahoe_supported_v3: true,
-            notes: "Kaby Lake + AMD Radeon Pro 570/575/580; high stability on Sequoia & Tahoe 3.0.0.",
+            notes: "Kaby Lake + AMD Radeon Pro 570/575/580 + Rootless Wireless; high stability on Sequoia & Tahoe 3.0.0-rc.6.",
         },
         MacModelProfile {
             smbios: "Macmini6,2",
             family: "Mac mini (Late 2012 Ivy Bridge Quad-Core)",
             year: 2012,
             cpu_has_avx2: false,
-            gpu_class: "METAL_3802",
+            gpu_class: "METAL_3802_SLIM",
             wifi_class: "LEGACY_BRCM_TAHOE",
             has_t1_chip: false,
             needs_usb11_patch: false,
             tahoe_supported_v3: true,
-            notes: "Ivy Bridge Intel HD 4000 Metal 3802 + CryptexFixup 1.0.5 (non-AVX2).",
+            notes: "Ivy Bridge Intel HD 4000 Slimmed 3802 Metal + CryptexFixup 1.0.5 (non-AVX2).",
         },
         MacModelProfile {
             smbios: "MacBookAir7,2",
             family: "MacBook Air 13-inch (2015-2017 Broadwell)",
             year: 2017,
             cpu_has_avx2: true,
-            gpu_class: "METAL_3802",
-            wifi_class: "MODERN_BRCM",
+            gpu_class: "METAL_3802_SLIM",
+            wifi_class: "ROOTLESS_MODERN_WIFI",
             has_t1_chip: false,
             needs_usb11_patch: false,
             tahoe_supported_v3: true,
-            notes: "Intel HD 6000 Broadwell Metal 3802 + Broadcom BCM94360CS2 Tahoe wireless patches.",
+            notes: "Intel HD 6000 uses 3.0.0-rc.6 Updated Broadwell patch set (`12b0ed41`) + Slimmed 3802 Metal + Rootless Wireless.",
         },
         MacModelProfile {
             smbios: "MacBookPro8,2",
@@ -290,6 +330,18 @@ pub fn model_catalog() -> Vec<MacModelProfile> {
             needs_usb11_patch: true,
             tahoe_supported_v3: true,
             notes: "Non-Metal GPU acceleration restored in OCLP 3.0.0 (EduCovas); non-AVX2 requires CryptexFixup 1.0.5.",
+        },
+        MacModelProfile {
+            smbios: "MacBook4,1",
+            family: "MacBook (Early 2008 Penryn + Intel GMA X3100)",
+            year: 2008,
+            cpu_has_avx2: false,
+            gpu_class: "INTEL_GMA_X3100",
+            wifi_class: "LEGACY_BRCM_TAHOE",
+            has_t1_chip: false,
+            needs_usb11_patch: true,
+            tahoe_supported_v3: true,
+            notes: "Reintroduced in OCLP 3.0.0 (Jazzzny/EduCovas): Intel GMA X3100 Non-Metal acceleration + Penryn macOS 26.4+ boot fix + ASPP/AGPM.",
         },
     ]
 }
@@ -384,8 +436,14 @@ mod tests {
     }
 
     #[test]
-    fn catalog_contains_macpro51_and_vega20() {
+    fn catalog_contains_rc6_models_and_payloads() {
         assert!(find_model("MacPro5,1").is_some());
+        assert!(find_model("MacPro3,1").is_some());
+        assert!(find_model("MacBook4,1").is_some());
         assert!(find_model("MacPro7,1-Vega20-KVM").is_some());
+        let p = upstream_v3_payloads();
+        assert!(p.iter().any(|x| x.name == "PatcherSupportPkg" && x.version == "2.0.14"));
+        assert!(p.iter().any(|x| x.name == "LegacyWiFiCompat.kext" && x.version == "1.0.0"));
+        assert!(p.iter().any(|x| x.name == "AppleKeyStore (T1 Tahoe)" && x.version == "1.3.0"));
     }
 }
