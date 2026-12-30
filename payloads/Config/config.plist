@@ -1667,6 +1667,24 @@
 				<key>Arch</key>
 				<string>x86_64</string>
 				<key>BundlePath</key>
+				<string>LegacyWiFiCompat.kext</string>
+				<key>Comment</key>
+				<string>LegacyWiFiCompat</string>
+				<key>Enabled</key>
+				<false/>
+				<key>ExecutablePath</key>
+				<string>Contents/MacOS/LegacyWiFiCompat</string>
+				<key>MaxKernel</key>
+				<string></string>
+				<key>MinKernel</key>
+				<string>23.0.0</string>
+				<key>PlistPath</key>
+				<string>Contents/Info.plist</string>
+			</dict>
+			<dict>
+				<key>Arch</key>
+				<string>x86_64</string>
+				<key>BundlePath</key>
 				<string>IOSkywalkFamily.kext</string>
 				<key>Comment</key>
 				<string>IOSkywalkFamily</string>
@@ -2511,35 +2529,51 @@
 				<integer>0</integer>
 			</dict>
 			<dict>
-                <key>Arch</key>
-                <string>x86_64</string>
-                <key>Base</key>
-                <string>__ZN11IOHIDDevice12didTerminateEP9IOServicejPb</string>
-                <key>Comment</key>
-                <string>IOHIDFamily USB topcase panic</string>
-                <key>Count</key>
-                <integer>0</integer>
-                <key>Enabled</key>
-                <false/>
-                <key>Find</key>
-                <data></data>
-                <key>Identifier</key>
-                <string>com.apple.iokit.IOHIDFamily</string>
-                <key>Limit</key>
-                <integer>0</integer>
-                <key>Mask</key>
-                <data></data>
-                <key>MaxKernel</key>
-                <string></string>
-                <key>MinKernel</key>
-                <string>25.0.0</string>
-                <key>Replace</key>
-                <data>uAEAAADD</data>
-                <key>ReplaceMask</key>
-                <data></data>
-                <key>Skip</key>
-                <integer>0</integer>
-            </dict>
+				<key>Arch</key>
+				<string>x86_64</string>
+				<key>Base</key>
+				<string>__ZN11IOHIDDevice12didTerminateEP9IOServicejPb</string>
+				<key>Comment</key>
+				<string>IOHIDFamily USB topcase panic</string>
+				<key>Count</key>
+				<integer>1</integer>
+				<key>Enabled</key>
+				<false/>
+				<key>Find</key>
+				<data>
+				VUiJ5UFXQVZBVFNIictBidZJifdJifxIi4fIAAAASIt4SOgAAAAASYuEJMgAAAD2QGgB
+				dBGxAYiIsAAAAESJsLQAAACIC0iLeEjoAAAAAEiLBQAAAABMiedMif5EifJIidlbQVxB
+				XkFfXf+gGAQAAA==
+				</data>
+				<key>Identifier</key>
+				<string>com.apple.iokit.IOHIDFamily</string>
+				<key>Limit</key>
+				<integer>112</integer>
+				<key>Mask</key>
+				<data>
+				//////////////////////////////////////////////8AAAAA////////////////
+				////////////////////////////////AAAAAP///wAAAAD/////////////////////
+				/////////////w==
+				</data>
+				<key>MaxKernel</key>
+				<string>25.99.99</string>
+				<key>MinKernel</key>
+				<string>25.0.0</string>
+				<key>Replace</key>
+				<data>
+				AAAAAAAAAAAAAAAAAAAAAAAAAAAAAADrNpCQkJCQAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+				AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+				AAAAAAAAAAAAAA==
+				</data>
+				<key>ReplaceMask</key>
+				<data>
+				AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAD/////////AAAAAAAAAAAAAAAAAAAAAAAAAAAA
+				AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+				AAAAAAAAAAAAAA==
+				</data>
+				<key>Skip</key>
+				<integer>0</integer>
+			</dict>
 			<dict>
 				<key>Arch</key>
 				<string>x86_64</string>
@@ -3018,7 +3052,7 @@
 		<key>APFS</key>
 		<dict>
 			<key>EnableJumpstart</key>
-			<false/>
+			<true/>
 			<key>GlobalConnect</key>
 			<false/>
 			<key>HideVerbose</key>
@@ -3105,18 +3139,6 @@
 				<string></string>
 				<key>Path</key>
 				<string>OpenCanopy.efi</string>
-				<key>Enabled</key>
-				<false/>
-				<key>Arguments</key>
-				<string></string>
-				<key>LoadEarly</key>
-				<false/>
-			</dict>
-			<dict>
-				<key>Comment</key>
-				<string></string>
-				<key>Path</key>
-				<string>apfs_aligned.efi</string>
 				<key>Enabled</key>
 				<false/>
 				<key>Arguments</key>

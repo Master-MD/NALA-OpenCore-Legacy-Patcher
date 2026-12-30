@@ -7,14 +7,12 @@ import logging
 import plistlib
 import subprocess
 
-from typing import Union
 from pathlib import Path
 from datetime import datetime
 
 from .. import constants
 
 from ..datasets import os_data
-from ..volume   import generate_copy_arguments
 
 from ..support import (
     generate_smbios,
@@ -127,28 +125,32 @@ class SysPatchHelpers:
         return False
 
 
-    def disable_window_server_caching(self):
+    def clear_amd_shader_caches(self, drivers: set[str]) -> None:
         """
-        Disable WindowServer's asset caching
-
-        On legacy GCN GPUs, the WindowServer cache generated creates
-        corrupted Opaque shaders.
-
-        To work-around this, we disable WindowServer caching
-        And force macOS into properly generating the Opaque shaders
+        Clear preexisting AMD shader caches
+        
+        The newer shaders on disk do not work with Monterey's shader format
+        and will crash the MTLDriver, delete them so that we can generate
+        them for the Monterey drivers
         """
-
-        if self.constants.detected_os < os_data.os_data.ventura:
+        groups = {
+            "AMDMTLBronzeDriver.bundle":      "400[0-5]",
+            "AMDRadeonX5000MTLDriver.bundle": "500[0-2]",
+            "AMDRadeonX6000MTLDriver.bundle": "600[0-5]",
+        }
+        architectures = "|".join(group for driver, group in groups.items() if driver in drivers)
+        if not architectures:
             return
-
-        logging.info("Disabling WindowServer Caching")
-        # Invoke via 'bash -c' to resolve pathing
-        subprocess_wrapper.run_as_root(["/bin/bash", "-c", "/bin/rm -rf /private/var/folders/*/*/*/WindowServer/com.apple.WindowServer"])
-        # Disable writing to WindowServer folder
-        subprocess_wrapper.run_as_root(["/bin/bash", "-c", "/usr/bin/chflags uchg /private/var/folders/*/*/*/WindowServer"])
-        # Reference:
-        #   To reverse write lock:
-        #   'chflags nouchg /private/var/folders/*/*/*/WindowServer'
+        logging.info("Clearing AMD Metal shader caches")
+        result = subprocess_wrapper.run_as_root([
+            "/usr/bin/find", "-P", "-E", "/private/var/folders",
+            "-maxdepth", "9", "-type", "f",
+            "-regex", f".*/C/([^/]+/)*com[.]apple[.]metal/16777236_({architectures})/functions[.](data|list)",
+            "-delete",
+        ], stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        if result.returncode != 0:
+            logging.warning("Could not clear all AMD shader caches")
+            subprocess_wrapper.log(result)
 
 
     def install_rsr_repair_binary(self):
@@ -178,70 +180,3 @@ class SysPatchHelpers:
         if result.returncode != 0:
             logging.info("- Failed to install RSRRepair")
             subprocess_wrapper.log(result)
-
-
-    def patch_gpu_compiler_libraries(self, mount_point: Union[str, Path]):
-        """
-        Fix GPUCompiler.framework's libraries to resolve linking issues
-
-        On 13.3 with 3802 GPUs, OCLP will downgrade GPUCompiler to resolve
-        graphics support. However the binary hardcodes the library names,
-        and thus we need to adjust the libraries to match (31001.669)
-
-        Important portions of the library will be downgraded to 31001.669,
-        and the remaining bins will be copied over (via CoW to reduce waste)
-
-        Primary folders to merge:
-        - 31001.XXX: (current OS version)
-            - include:
-                - module.modulemap
-                - opencl-c.h
-            - lib (entire directory)
-
-        Note: With macOS Sonoma, 32023 compiler is used instead and so this patch is not needed
-              until macOS 14.2 Beta 2 with version '32023.26'.
-
-        Parameters:
-            mount_point: The mount point of the target volume
-        """
-        if os_data.os_data.sonoma < self.constants.detected_os < os_data.os_data.ventura:
-            return
-
-        if self.constants.detected_os == os_data.os_data.ventura:
-            if self.constants.detected_os_minor < 4: # 13.3
-                return
-            BASE_VERSION = "31001"
-            GPU_VERSION = f"{BASE_VERSION}.669"
-        elif self.constants.detected_os == os_data.os_data.sonoma:
-            if self.constants.detected_os_minor < 2: # 14.2 Beta 2
-                return
-            BASE_VERSION = "32023"
-            GPU_VERSION = f"{BASE_VERSION}.26"
-        else:
-            # Fall back for newer versions
-            BASE_VERSION = "32023"
-            GPU_VERSION = f"{BASE_VERSION}.26"
-
-        LIBRARY_DIR = f"{mount_point}/System/Library/PrivateFrameworks/GPUCompiler.framework/Versions/{BASE_VERSION}/Libraries/lib/clang"
-        DEST_DIR = f"{LIBRARY_DIR}/{GPU_VERSION}"
-
-        if not Path(DEST_DIR).exists():
-            raise Exception(f"Failed to find GPUCompiler libraries at {DEST_DIR}")
-
-        for file in Path(LIBRARY_DIR).iterdir():
-            if file.is_file():
-                continue
-            if file.name == GPU_VERSION:
-                continue
-
-            # Partial match as each OS can increment the version
-            if not file.name.startswith(f"{BASE_VERSION}."):
-                continue
-
-            logging.info(f"Merging GPUCompiler.framework libraries to match binary")
-
-            src_dir = f"{LIBRARY_DIR}/{file.name}"
-            if not Path(f"{DEST_DIR}/lib").exists():
-                subprocess_wrapper.run_as_root_and_verify(generate_copy_arguments(f"{src_dir}/lib", f"{DEST_DIR}/"), stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-
-            break

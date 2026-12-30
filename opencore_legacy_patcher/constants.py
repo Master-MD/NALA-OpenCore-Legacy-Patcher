@@ -14,7 +14,7 @@ class Constants:
     def __init__(self) -> None:
         # Patcher Versioning
         self.patcher_version:                 str = "3.0.0"  # OpenCore-Legacy-Patcher
-        self.patcher_support_pkg_version:     str = "2.0.5"  # PatcherSupportPkg
+        self.patcher_support_pkg_version:     str = "2.0.14"  # PatcherSupportPkg
         self.copyright_date:                  str = "Copyright © 2020-2026 Dortania and OpenCore Legacy Patcher contributors"
         self.patcher_name:                    str = "OpenCore Legacy Patcher"
 
@@ -72,7 +72,7 @@ class Constants:
         self.apple_camera_version:  str = "1.0.0"  #  AppleCameraInterface (14.0 Beta 1)
         self.t1_sse_version:        str = "1.1.0"  #  AppleSSE      (13.6 - T1 support)
         self.t1_key_store_version:  str = "1.1.0"  #  AppleKeyStore (13.6 - T1 support)
-        self.t1_key_store_tahoe_version: str = "1.2.0"
+        self.t1_key_store_tahoe_version: str = "1.3.0"
         self.t1_credential_version: str = "1.0.0"  #  AppleCredentialManager (13.6 - T1 support)
         self.t1_corecrypto_version: str = "1.0.1"  #  corecrypto    (13.6 - T1 support)
         self.apple_spi_version:     str = "1.0.0"  #  AppleHSSPISupport   (14.4 Beta 1)
@@ -84,10 +84,10 @@ class Constants:
         self.i210_version:             str = "1.0.0"  # CatalinaIntelI210Ethernet
         self.corecaptureelcap_version: str = "1.0.2"  # corecaptureElCap
         self.io80211elcap_version:     str = "2.0.1"  # IO80211ElCap
-        self.io80211legacy_version:    str = "1.0.0"  # IO80211FamilyLegacy (Ventura)
-        self.ioskywalk_version:        str = "1.2.0"  # IOSkywalkFamily (Ventura)
+        self.io80211legacy_version:    str = "1.0.1"  # IO80211FamilyLegacy (Ventura)
+        self.ioskywalk_version:        str = "1.2.1"  # IOSkywalkFamily (Ventura)
         self.airport_atheros_tahoe_version: str = "1.0.1"
-        self.airport_brcmnic_tahoe_version: str = "1.0.0"
+        self.airport_brcmnic_tahoe_version: str = "1.0.1"
         self.bigsursdxc_version:       str = "1.0.0"  # BigSurSDXC
         self.monterey_ahci_version:    str = "1.0.0"  # CatalinaAHCI
 
@@ -96,6 +96,7 @@ class Constants:
 
         ## Dortania
         ## https://github.com/dortania
+        self.legacy_wifi_compat_version:     str = "1.0.0"  # LegacyWiFiCompat
         self.backlight_injector_version:     str = "1.1.0"  # BacklightInjector
         self.backlight_injectorA_version:    str = "1.0.0"  # BacklightInjector (iMac9,1)
         self.smcspoof_version:               str = "1.0.0"  # SMC-Spoof
@@ -524,6 +525,10 @@ class Constants:
     @property
     def io80211elcap_path(self):
         return self.payload_kexts_path / Path(f"Wifi/IO80211ElCap-v{self.io80211elcap_version}.zip")
+
+    @property
+    def legacy_wifi_compat_path(self):
+        return self.payload_kexts_path / Path(f"Wifi/LegacyWiFiCompat-v{self.legacy_wifi_compat_version}.zip")
 
     @property
     def io80211legacy_path(self):

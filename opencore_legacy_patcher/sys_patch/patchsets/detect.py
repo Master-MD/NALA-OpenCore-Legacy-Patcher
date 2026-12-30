@@ -90,7 +90,7 @@ class HardwarePatchsetValidation(StrEnum):
     NVDA_DRV_MISSING              = "Validation: nvda_drv(_vrl) variable missing"
     PATCHING_NOT_POSSIBLE         = "Validation: Patching not possible"
     UNPATCHING_NOT_POSSIBLE       = "Validation: Unpatching not possible"
-    REPATCHING_NOT_SUPPORTED      = "Validation: Revert first to update or reinstall OCLP patches"
+    REPATCHING_NOT_SUPPORTED      = "Validation: Older conflicting patches detected, revert patches and reboot first"
 
 
 class HardwarePatchsetDetection:
@@ -123,10 +123,10 @@ class HardwarePatchsetDetection:
 
             amd_terascale_1.AMDTeraScale1,
             amd_terascale_2.AMDTeraScale2,
-            amd_legacy_gcn.AMDLegacyGCN,
             amd_polaris.AMDPolaris,
             amd_vega.AMDVega,
             amd_navi.AMDNavi,
+            amd_legacy_gcn.AMDLegacyGCN,
 
             legacy_wireless.LegacyWireless,
             modern_wireless.ModernWireless,
@@ -202,15 +202,9 @@ class HardwarePatchsetDetection:
             return False
 
         for hardware in present_hardware:
-            unpatch_version = hardware.unpatch_required()
-            if unpatch_version is None:
-                continue
-            if installed_version > packaging.version.parse(unpatch_version):
-                continue
-            if not oclp_plist.keys() & hardware.patches().keys():
-                continue
-            logging.error(f"{hardware.name()} patches installed by OCLP {installed_version} require unpatching before repatching (last affected version: {unpatch_version})")
-            return True
+            if hardware.requires_unpatch(oclp_plist):
+                logging.error(f"{hardware.name()} patches installed by OCLP {installed_version} require unpatching before repatching")
+                return True
 
         return False
 
@@ -366,26 +360,20 @@ class HardwarePatchsetDetection:
 
     def _strip_incompatible_hardware(self, present_hardware: list[BaseHardware]) -> list[BaseHardware]:
         """
-        Strip out incompatible hardware. Priority is given to Metal GPUs (specifically 31001 when applicable)
 
         Notes:
         - Non-Metal GPUs are stripped out if any Metal GPUs are present
-        - Metal 3802 GPUs are stripped out if Metal 31001 GPUs are present on macOS Sequoia or newer
-          - Exception is made for "Graphics: AMD Legacy GCN" on Sequoia or newer
-          - Special handling is done in amd_legacy_gcn.py
         """
         non_metal_gpu_present   = False
         metal_gpu_present       = False
         metal_3802_gpu_present  = False
         metal_31001_gpu_present = False
-        metal_31001_name        = None
 
         for hardware in present_hardware:
             hardware: BaseHardware
             sub_variant = hardware.hardware_variant_graphics_subclass()
             if sub_variant == HardwareVariantGraphicsSubclass.METAL_31001_GRAPHICS:
                 metal_31001_gpu_present = True
-                metal_31001_name = hardware.name()
             elif sub_variant == HardwareVariantGraphicsSubclass.METAL_3802_GRAPHICS:
                 metal_3802_gpu_present = True
             elif sub_variant == HardwareVariantGraphicsSubclass.NON_METAL_GRAPHICS:
@@ -401,15 +389,6 @@ class HardwarePatchsetDetection:
                     logging.info(f"  Stripping out {hardware.name()}")
                     present_hardware.remove(hardware)
 
-        if metal_3802_gpu_present and metal_31001_gpu_present and self._xnu_major >= os_data.sequoia.value:
-            if metal_31001_name != "Graphics: AMD Legacy GCN":
-                logging.error("Cannot mix Metal 3802 and Metal 31001 GPUs on macOS Sequoia or newer")
-                logging.error("Stripping out Metal 3802 GPUs")
-                for hardware in list(present_hardware):
-                    if hardware.hardware_variant_graphics_subclass() == HardwareVariantGraphicsSubclass.METAL_3802_GRAPHICS:
-                        logging.error(f"  Stripping out {hardware.name()}")
-                        present_hardware.remove(hardware)
-
         return present_hardware
 
 
@@ -424,7 +403,7 @@ class HardwarePatchsetDetection:
             logging.info("Network patches are already applied, requiring network connection")
             return requirements, device_properties
 
-        if not any([key.startswith("Networking:") for key in device_properties.keys()]):
+        if "Networking: Legacy Wireless" not in device_properties:
             logging.info("Network patches are not applicable, requiring network connection")
             return requirements, device_properties
 
@@ -494,6 +473,8 @@ class HardwarePatchsetDetection:
         # Second pass to determine requirements
         for item in present_hardware:
             item: BaseHardware
+            if isinstance(item, modern_wireless.ModernWireless) and not item.patches():
+                continue
             device_properties[item.name()] = True
 
             if item.name() == "Graphics: Nvidia Web Drivers":
